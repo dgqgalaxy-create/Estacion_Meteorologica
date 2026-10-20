@@ -52,6 +52,9 @@ extern String obtenerSheetsUrl();
 extern long gmtOffset_sec;
 extern void guardarZonaHoraria(long);
 
+extern bool modoEco;
+extern void guardarModoEco(bool);
+
 // Plantilla HTML reutilizable (cargada una sola vez)
 String htmlTemplate;
 
@@ -115,6 +118,9 @@ void handleRoot() {
     html.replace("%ALERTA_HMAX%", String(alertaHumMax, 0));
     html.replace("%ALERTA_HMIN%", String(alertaHumMin, 0));
     html.replace("%SHEETS_URL%", obtenerSheetsUrl());
+    html.replace("%ECO_CHECK%", modoEco ? "checked" : "");
+    html.replace("%ECO_ESTADO%", modoEco ? "Eco (80 MHz)" : "Estándar (160 MHz)");
+    html.replace("%CPU_FREQ%", String(ESP.getCpuFreqMHz()));
     
     server.send(200, "text/html", html);
 }
@@ -175,6 +181,18 @@ void handleSetAlerts() {
     alertaHumMax = constrain(alertaHumMax, 0.0f, 100.0f);
     alertaHumMin = constrain(alertaHumMin, 0.0f, 100.0f);
     guardarAlertas();
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+void handleSetEco() {
+    if (!requiereAuth()) return;
+    bool eco = false;
+    if (server.hasArg("eco")) {
+        String v = server.arg("eco");
+        eco = (v == "1" || v == "true" || v == "on" || v == "checked");
+    }
+    guardarModoEco(eco);
     server.sendHeader("Location", "/");
     server.send(303);
 }
@@ -241,6 +259,8 @@ void handleCurrentJson() {
   json += ",\"alerta\":\"" + alertaWeb + "\"";
   json += ",\"pendientes\":" + String(colaPendiente);
   json += ",\"gmt\":" + String(gmtOffset_sec / 3600.0, 1);
+  json += ",\"eco\":" + String(modoEco ? "true" : "false");
+  json += ",\"cpu\":" + String(ESP.getCpuFreqMHz());
   json += "}";
   server.send(200, "application/json", json);
 }
@@ -308,6 +328,7 @@ void handleDiagJson() {
     json += "\"flash\":" + String(ESP.getFlashChipSize()) + ",";
     json += "\"sdk\":\"" + String(ESP.getSdkVersion()) + "\",";
     json += "\"cpu\":" + String(ESP.getCpuFreqMHz()) + ",";
+    json += "\"eco\":" + String(modoEco ? 1 : 0) + ",";
     json += "\"gmt\":" + String(gmtOffset_sec / 3600.0, 1) + ",";
     json += "\"log\":\"" + log + "\"";
     json += "}";
@@ -323,6 +344,7 @@ void setupWeb() {
     server.on("/settimezone", handleSetTimezone);
     server.on("/setsheetsurl", handleSetSheetsUrl);
     server.on("/setalerts", handleSetAlerts);
+    server.on("/seteco", handleSetEco);
     server.on("/data.json", handleDataJson);
     server.on("/api/current", handleCurrentJson);
     server.on("/api/diag", handleDiagJson);

@@ -8,6 +8,7 @@ void handleToggle();
 void handleSetInterval();
 void handleSetTimezone();
 void handleSetAlerts();
+void handleSetEco();
 void handleRetry();
 void handleNotFound();
 

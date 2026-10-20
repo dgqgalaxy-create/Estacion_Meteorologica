@@ -29,8 +29,14 @@ Apps Script.
 - Tendencia de presion (subiendo/estable/bajando en hPa/h).
 - Alertas configurables por umbrales de temperatura y humedad (persistidas en NVS).
 - Historial de hasta cuatro dias y registros maximos/minimos en memoria.
-- Cola offline: si no hay WiFi o el envio falla, las lecturas se guardan en
-  LittleFS y se reenvian a Google Sheets al reconectar.
+- Cola offline optimizada: si no hay WiFi o el envio falla, las lecturas se guardan en
+  LittleFS y se reenvian en lotes de hasta 5 lecturas a Google Sheets al reconectar,
+  minimizando el desgaste de la memoria Flash.
+- Eficiencia energetica y gestion termica: frecuencia de CPU optimizada a 160 MHz,
+  soporte de WiFi Modem-Sleep y Modo Eco configurable desde el panel (80 MHz) para
+  minimizar consumo de bateria y disipacion de calor.
+- Particionado ampliado (`min_spiffs.csv`): 1.9 MB por particion de aplicacion OTA
+  (ocupando solo ~60% de Flash y dejando ~800 KB libres para futuras expansiones).
 - Panel web responsive servido directamente por el ESP32, con pagina de
   diagnostico (RAM, reinicios, motivo de reset, log de eventos).
 - Actualizacion automatica del panel mediante `/api/current` y `/data.json`.
@@ -209,6 +215,7 @@ Desde el panel puedes:
 | `/settimezone?horas=-6` | Guarda la zona horaria (diferencia con UTC en horas) |
 | `/setsheetsurl?url=...` | Guarda la URL de Google Sheets en NVS |
 | `/setalerts?...` | Guarda umbrales de alerta (`on`, `tmax`, `tmin`, `hmax`, `hmin`) |
+| `/seteco?eco=1` | Activa o desactiva el Modo Eco (80 MHz frente a 160 MHz) |
 | `/retry` | Reintenta el ultimo envio |
 | `/resetwifi` | Borra la configuracion WiFi y reinicia |
 

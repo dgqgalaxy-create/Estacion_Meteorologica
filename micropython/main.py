@@ -64,6 +64,7 @@ DEFAULTS = {
     "web_user": "admin",      # usuario del panel web
     "web_pass": "04330",      # contrasena del panel web
     "webrepl_pass": "04330",  # contrasena de WebREPL (la usa boot.py)
+    "eco": False,             # modo bajo consumo (80 MHz vs 160 MHz)
     "alertas": {"on": False, "tmax": 35.0, "tmin": 0.0, "hmax": 85.0, "hmin": 15.0},
 }
 
@@ -194,8 +195,18 @@ led_error = StatusLed(PIN_LED_ERROR)
 
 
 # ============================================================================
-#  Configuracion persistente (config.json)
+#  Configuracion persistente (config.json) y gestion de energia
 # ============================================================================
+def aplicar_modo_eco():
+    try:
+        import machine
+        f = 80000000 if cfg.get("eco", False) else 160000000
+        machine.freq(f)
+        registrar_evento("Energia: CPU %d MHz" % (f // 1000000))
+    except Exception:
+        pass
+
+
 def cargar_config():
     global cfg
     cfg = dict(DEFAULTS)
@@ -206,6 +217,7 @@ def cargar_config():
         cfg.setdefault("alertas", dict(DEFAULTS["alertas"]))
     except Exception:
         cfg = dict(DEFAULTS)
+    aplicar_modo_eco()
     return cfg
 
 
@@ -872,6 +884,15 @@ def pagina_principal(conn):
     h = h.replace("%ALERTA_HMAX%", _fmt(a.get("hmax", 85.0), 0))
     h = h.replace("%ALERTA_HMIN%", _fmt(a.get("hmin", 15.0), 0))
     h = h.replace("%SHEETS_URL%", cfg.get("sheets_url", ""))
+    eco = cfg.get("eco", False)
+    h = h.replace("%ECO_CHECK%", "checked" if eco else "")
+    h = h.replace("%ECO_ESTADO%", "Eco (80 MHz)" if eco else "Estándar (160 MHz)")
+    try:
+        import machine
+        cpu_mhz = machine.freq() // 1000000
+    except Exception:
+        cpu_mhz = 160
+    h = h.replace("%CPU_FREQ%", str(cpu_mhz))
     responder(conn, 200, "text/html", h)
 
 
@@ -890,6 +911,8 @@ def api_current(conn):
         "tend": tendencia_estado, "trate": tendencia,
         "alerta": alerta_web, "pendientes": cola_pendiente,
         "gmt": cfg.get("gmt", -6.0),
+        "eco": bool(cfg.get("eco", False)),
+        "cpu": (machine.freq() // 1000000) if hasattr(machine, "freq") else 160,
     }
     responder(conn, 200, "application/json", json.dumps(d))
 
@@ -939,6 +962,8 @@ def api_diag(conn):
         "pendientes": cola_pendiente,
         "fs": fs_total, "fs_libre": fs_libre,
         "sdk": "MicroPython",
+        "cpu": (machine.freq() // 1000000) if hasattr(machine, "freq") else 160,
+        "eco": 1 if cfg.get("eco", False) else 0,
         "gmt": cfg.get("gmt", -6.0),
         "log": " | ".join(eventos),
     }
@@ -1006,6 +1031,14 @@ def h_alertas(conn, args):
     redirect(conn)
 
 
+def h_eco(conn, args):
+    eco = args.get("eco", "") in ("1", "true", "on", "checked")
+    cfg["eco"] = eco
+    guardar_config()
+    aplicar_modo_eco()
+    redirect(conn)
+
+
 def h_retry(conn, args):
     reintentar_ahora()
     redirect(conn)
@@ -1028,6 +1061,7 @@ RUTAS = {
     "/settimezone": h_zona,
     "/setsheetsurl": h_sheets,
     "/setalerts": h_alertas,
+    "/seteco": h_eco,
     "/data.json": lambda c, a: api_data(c),
     "/api/current": lambda c, a: api_current(c),
     "/api/diag": lambda c, a: api_diag(c),

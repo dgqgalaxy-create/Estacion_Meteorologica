@@ -376,6 +376,10 @@
             </div>
             <div class="status-indicator">
                 <span class="status-dot dot-ok"></span>
+                <span>Energia y CPU: <strong id="cpuStatus">%CPU_FREQ% MHz (%ECO_ESTADO%)</strong></span>
+            </div>
+            <div class="status-indicator">
+                <span class="status-dot dot-ok"></span>
                 <span>Ultima actualizacion: <strong id="firmwareDate">%FIRMWARE_DATE%</strong></span>
             </div>
         </div>
@@ -429,6 +433,14 @@
                     <label style="font-size:0.9rem; font-weight:600;">Zona horaria (UTC):</label>
                     <input type="number" step="0.5" name="horas" value="%GMT_OFFSET%" min="-12" max="14" title="Diferencia con UTC en horas (ej: -6 para UTC-6)" style="width: 70px; padding: 5px; border-radius: 5px; border:1px solid var(--card-border); background: transparent; color: var(--text-main);">
                     <button type="submit" class="btn btn-success" style="padding: 6px 12px; font-size: 0.8rem;"><i class='bx bx-save'></i></button>
+                </form>
+                <form action="/seteco" method="GET" style="display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.05); padding: 5px 15px; border-radius: 30px; margin:0;">
+                    <label style="font-size:0.9rem; font-weight:600; display:flex; align-items:center; gap:4px;">
+                        <i class='bx bx-leaf' style="color:var(--success);"></i> Modo Eco:
+                    </label>
+                    <label style="font-size:0.85rem;display:flex;align-items:center;gap:4px;cursor:pointer;" title="Reduce CPU a 80 MHz para minimizar consumo y disipacion termica">
+                        <input type="checkbox" name="eco" value="1" %ECO_CHECK% onchange="this.form.submit()"> <span id="ecoEstadoTexto">%ECO_ESTADO%</span>
+                    </label>
                 </form>
                 <a href="/resetwifi" class="btn btn-danger" onclick="return confirm('¿Borrar credenciales WiFi?')"><i class='bx bx-wifi-off'></i> Reset WiFi</a>
             </div>
@@ -578,6 +590,9 @@
                 document.getElementById('estadoBadge').textContent = d.estado;
                 document.getElementById('firmwareVersion').textContent = d.version;
                 document.getElementById('firmwareDate').textContent = d.actualizado;
+                if (d.cpu) {
+                    document.getElementById('cpuStatus').textContent = d.cpu + ' MHz (' + (d.eco ? 'Eco (80 MHz)' : 'Estándar (160 MHz)') + ')';
+                }
                 
                 const dotWifi = document.getElementById('dotWifi');
                 const dotSensor = document.getElementById('dotSensor');

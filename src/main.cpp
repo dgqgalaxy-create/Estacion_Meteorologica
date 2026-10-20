@@ -245,6 +245,34 @@ String obtenerSheetsUrl() {
   return String(GOOGLE_SCRIPT_URL);
 }
 
+// --- GESTIÓN DE ENERGÍA Y MODO ECO ---
+bool modoEco = false;
+
+void aplicarModoEco() {
+  if (modoEco) {
+    setCpuFrequencyMhz(80);
+    registrarEvento("Energía: Modo Eco activado (80 MHz, Modem-Sleep)");
+  } else {
+    setCpuFrequencyMhz(160);
+    registrarEvento("Energía: Modo Estándar (160 MHz, Modem-Sleep)");
+  }
+}
+
+void cargarModoEco() {
+  preferences.begin("power", true);
+  modoEco = preferences.getBool("eco", false);
+  preferences.end();
+  aplicarModoEco();
+}
+
+void guardarModoEco(bool eco) {
+  preferences.begin("power", false);
+  preferences.putBool("eco", eco);
+  preferences.end();
+  modoEco = eco;
+  aplicarModoEco();
+}
+
 void actualizarHistorial(float t, float h) {
   struct tm timeinfo;
   if(getLocalTime(&timeinfo) && timeinfo.tm_year >= (2024 - 1900)) {
@@ -408,55 +436,81 @@ int enviarLecturaHttp(float t, float h, float p) {
   return codigo;
 }
 
-// Reenvía la lectura pendiente más antigua (una por ciclo; sin arrays en pila).
-void drenarUnaPendiente() {
+// Reenvía un lote de lecturas pendientes de la cola offline (hasta maxLote por ciclo).
+// Reduce las reescrituras de LittleFS a una sola por lote y agiliza el vaciado.
+void drenarLotePendientes(int maxLote = 5) {
   if (!fsListo || colaPendiente <= 0) return;
   File f = LittleFS.open(COLA_ARCHIVO, "r");
   if (!f) return;
   size_t tam = f.size();
-  if (tam == 0) { f.close(); return; }
+  if (tam == 0) {
+    f.close();
+    colaPendiente = 0;
+    return;
+  }
   char* buf = (char*)malloc(tam + 1);
   if (!buf) { f.close(); return; }
   size_t leido = f.readBytes(buf, tam);
   f.close();
   buf[leido] = 0;
 
-  char* nl = strchr(buf, '\n');
-  size_t lenPrimera = nl ? (size_t)(nl - buf) : leido;
-  String primera(buf, lenPrimera);
-  primera.trim();
+  char* ptr = buf;
+  int enviadasOk = 0;
+  bool errorDetectado = false;
 
-  float t, h, p;
-  bool ok = false;
-  if (sscanf(primera.c_str(), "%f,%f,%f", &t, &h, &p) == 3) {
-    estadoSheetsWeb = "Enviando...";
-    ledSensor.encender();
-    int codigo = enviarLecturaHttp(t, h, p);
-    ledSensor.apagar();
-    ok = (codigo >= 200 && codigo < 400);
-    if (!ok) {
-      estadoSheetsWeb = "Error envío";
-      ledError.parpadear(200);
-      registrarEvento("Cola: envio bloqueado (HTTP " + String(codigo) + ")");
+  while (ptr < (buf + leido) && enviadasOk < maxLote) {
+    char* nl = strchr(ptr, '\n');
+    size_t len = nl ? (size_t)(nl - ptr) : strlen(ptr);
+    if (len == 0 && !nl) break;
+
+    char linea[64];
+    if (len >= sizeof(linea)) len = sizeof(linea) - 1;
+    strncpy(linea, ptr, len);
+    linea[len] = 0;
+
+    float t, h, p;
+    bool lineaOk = false;
+    if (sscanf(linea, "%f,%f,%f", &t, &h, &p) == 3) {
+      estadoSheetsWeb = "Enviando...";
+      ledSensor.encender();
+      int codigo = enviarLecturaHttp(t, h, p);
+      ledSensor.apagar();
+      lineaOk = (codigo >= 200 && codigo < 400);
+      if (!lineaOk) {
+        estadoSheetsWeb = "Error envío";
+        ledError.parpadear(200);
+        registrarEvento("Cola: envio bloqueado (HTTP " + String(codigo) + ")");
+        errorDetectado = true;
+        break; // Detener el lote; ptr se queda en esta lectura para reintentar luego
+      }
+    } else {
+      lineaOk = true; // línea ilegible o corrupta: se descarta
     }
-  } else {
-    ok = true; // línea ilegible: se descarta para no bloquear la cola
+
+    if (lineaOk) {
+      enviadasOk++;
+      if (colaPendiente > 0) colaPendiente--;
+      ptr = nl ? (nl + 1) : (buf + leido);
+    }
   }
 
-  if (ok) {
-    const char* resto = nl ? (nl + 1) : (buf + leido);
+  // Si se enviaron lecturas exitosamente (o se descartaron corruptas), reescribir una sola vez
+  if (enviadasOk > 0 || ptr > buf) {
+    const char* resto = ptr;
     File fw = LittleFS.open(COLA_ARCHIVO, "w");
     if (fw) {
-      fw.write((const uint8_t*)resto, strlen(resto));
+      if (*resto) {
+        fw.write((const uint8_t*)resto, strlen(resto));
+      }
       fw.close();
     }
-    if (colaPendiente > 0) colaPendiente--;
-    if (nl) {
+    if (!errorDetectado) {
       estadoSheetsWeb = "OK";
       ledError.apagar();
-      registrarEvento("Cola: reenviada 1 (" + String(colaPendiente) + " pendientes)");
     }
+    registrarEvento("Cola: reenviadas " + String(enviadasOk) + " (" + String(colaPendiente) + " pendientes)");
   }
+
   free(buf);
 }
 
@@ -508,10 +562,10 @@ void tareaEnvio(void* param) {
       continue;
     }
 
-    // 2) Sin lecturas nuevas: reenviar una pendiente cada 15 s
+    // 2) Sin lecturas nuevas: reenviar lote pendiente cada 15 s
     if (colaPendiente > 0 && millis() - ultimoDrenaje >= 15000) {
       ultimoDrenaje = millis();
-      drenarUnaPendiente();
+      drenarLotePendientes(5);
     }
   }
 }
@@ -637,6 +691,7 @@ void setup() {
 
   cargarAlertas();
   cargarZonaHoraria();
+  cargarModoEco();
   inicializarFS();
 
   WiFiManager wm;
@@ -646,6 +701,7 @@ void setup() {
   WiFi.setAutoReconnect(true);
 
   if (WiFi.status() == WL_CONNECTED) {
+    WiFi.setSleep(true);   // Ahorro de energía en radio WiFi (Modem-Sleep)
     ledWifi.pulsar(3000, 10);
     estadoWifiWeb = "Conectado";
   } else {
@@ -663,6 +719,7 @@ void setup() {
 
   WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
     Serial.println("WiFi conectado. IP: " + WiFi.localIP().toString());
+    WiFi.setSleep(true);   // Ahorro de energía en radio WiFi (Modem-Sleep)
     configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
     ledWifi.pulsar(3000, 10);
     estadoWifiWeb = "Conectado";
