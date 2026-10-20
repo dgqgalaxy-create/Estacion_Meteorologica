@@ -658,6 +658,15 @@ void configModeCallback (WiFiManager *myWiFiManager) {
 void configurarOTA() {
   ArduinoOTA.setHostname("estacion-clima");
   ArduinoOTA.setPassword(WEB_PASSWORD);   // Contraseña definida en include/config.h
+  ArduinoOTA.onStart([]() {
+    esp_task_wdt_reset();
+  });
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    esp_task_wdt_reset();
+  });
+  ArduinoOTA.onEnd([]() {
+    esp_task_wdt_reset();
+  });
   ArduinoOTA.begin();
   MDNS.begin("estacion-clima");
 }
