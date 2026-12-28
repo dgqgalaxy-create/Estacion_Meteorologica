@@ -267,7 +267,7 @@ function diagnostico(){json('/api/diag',d=>{
     f('WiFi',d.ssid+' canal '+d.canal+' ('+d.rssi+' dBm)'),f('MAC',d.mac),
     f('Intervalo',d.intervalo+' s, envío '+(d.enviar?'activo':'en pausa')),f('Zona horaria','UTC '+d.gmt+' h'),
     f('Pendientes',d.pendientes),f('Flash',d.flash+' B, programa '+d.sketch+', libre '+d.sketchLibre),
-    f('CPU / SDK',d.cpu+' MHz  '+d.sdk),'','Eventos:',...d.log.split(' | ')].join('\n'));
+    f('CPU / SDK',d.cpu+' MHz  '+d.sdk),f('Último fallo',d.fallo),'','Eventos:',...d.log.split(' | ')].join('\n'));
 })}
 marcar();historial();actual();diagnostico();
 addEventListener('resize',()=>{pintar();cielo($('hora').textContent)});

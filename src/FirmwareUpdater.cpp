@@ -25,6 +25,8 @@ extern SemaphoreHandle_t mutexTls;
 extern void registrarEvento(const String&);
 extern void respaldarLecturasEnRam();
 extern void aplicarFrecuenciaCpu();
+extern void guardarFallo(const String&);
+extern volatile bool redComprobada;
 
 // Un firmware recién instalado queda "a prueba" hasta que Actualizador lo
 // confirme. Sin esta función, el core lo daría por bueno antes de setup().
@@ -51,6 +53,7 @@ char tagVisto[20] = "";
 bool peticionManual = false;     // solo se usa desde el loop
 bool consultaManual = false;     // la fija el loop antes de crear la tarea
 bool aPrueba = false;
+String falloArranque;            // se guarda desde el loop, ya con la hora local
 esp_timer_handle_t vigilante = nullptr;
 
 // Se crea una instancia por uso: el objeto 'preferences' de main.cpp pertenece
@@ -279,7 +282,7 @@ void tareaActualizar(void*) {
 
 void confirmarArranque() {
   static unsigned long desde = millis();   // primera vuelta del loop
-  if (millis() - desde < TIEMPO_PARA_CONFIRMAR || WiFi.status() != WL_CONNECTED) return;
+  if (millis() - desde < TIEMPO_PARA_CONFIRMAR || WiFi.status() != WL_CONNECTED || !redComprobada) return;
 
   esp_ota_mark_app_valid_cancel_rollback();
   if (vigilante) esp_timer_stop(vigilante);
@@ -311,7 +314,9 @@ void iniciar() {
       nvs.putString("fallida", pendiente);
       nvs.putUChar("fallos", fallos);
       nvs.remove("pend");
-      anotar(pendiente + " no arranco bien; recuperada la version " + String(firmwareVersion));
+      String texto = pendiente + " no arranco bien; recuperada la version " + String(firmwareVersion);
+      anotar(texto);
+      falloArranque = texto;
     }
   }
   nvs.end();
@@ -333,6 +338,10 @@ void iniciar() {
 }
 
 void procesar() {
+  if (falloArranque.length() > 0) {
+    guardarFallo(falloArranque);
+    falloArranque = "";
+  }
   if (aPrueba) {
     confirmarArranque();
     return;

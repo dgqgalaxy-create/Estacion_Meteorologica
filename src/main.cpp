@@ -12,6 +12,7 @@
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <LittleFS.h>
+#include <ping/ping_sock.h>
 #include "time.h" 
 #include <WiFiManager.h>
 #include <math.h>
@@ -20,6 +21,7 @@
 #include "Aht20.h"
 #include "FirmwareUpdater.h"
 #include "StatusLed.h" 
+#include "VigilanteRed.h"
 #include "WebHandler.h" 
 
 // La versión se define en una única fuente: platformio.ini (build_flags).
@@ -597,7 +599,10 @@ bool enviarLecturaHttp(const Lectura& lec, String& motivo) {
   hacerPost(url, lec, codigo, destino);
   xSemaphoreGive(mutexTls);
 
-  if (respuestaConfirmada(url, codigo, destino)) return true;
+  if (respuestaConfirmada(url, codigo, destino)) {
+    marcarSenalRed();
+    return true;
+  }
   motivo = "HTTP " + String(codigo);
   if (codigo == 302) motivo += ", redirige a otro sitio: revisar acceso publico del script";
   else if (codigo == 200) motivo += ", pagina de error del script";
@@ -801,6 +806,102 @@ void reintentarEnvioAhora() {
   estadoSheetsWeb = "Reintentando...";
 }
 
+// --- VIGILANCIA DE LA RED ---
+// El WiFi puede figurar como conectado sin que llegue nada. Cada minuto se hace
+// ping al router; también cuenta como señal un envío confirmado o una visita al
+// panel. Los límites están en VigilanteRed.h.
+volatile bool senalRed = false;          // desde la última comprobación
+volatile bool redComprobada = false;     // alguna vez desde el arranque
+volatile bool routerRespondio = false;
+String ultimoFallo = "Ninguno";          // se conserva en NVS
+
+void marcarSenalRed() {
+  senalRed = true;
+  redComprobada = true;
+}
+
+// A diferencia del registro de eventos, sobrevive a los apagones. Solo se llama
+// desde setup() y loop().
+void guardarFallo(const String& texto) {
+  ultimoFallo = obtenerFecha() + " " + obtenerHora() + "  " + texto;
+  Preferences nvs;
+  nvs.begin("red", false);
+  nvs.putString("fallo", ultimoFallo);
+  nvs.end();
+}
+
+void enviarPing() {
+  esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
+  cfg.count = 4;
+  cfg.target_addr.type = IPADDR_TYPE_V4;
+  cfg.target_addr.u_addr.ip4.addr = (uint32_t)WiFi.gatewayIP();
+  esp_ping_callbacks_t avisos = {};
+  avisos.on_ping_success = [](esp_ping_handle_t, void*) {
+    routerRespondio = true;
+    marcarSenalRed();
+  };
+  avisos.on_ping_end = [](esp_ping_handle_t sesion, void*) { esp_ping_delete_session(sesion); };
+  esp_ping_handle_t sesion;
+  if (esp_ping_new_session(&cfg, &avisos, &sesion) == ESP_OK) esp_ping_start(sesion);
+}
+
+void vigilarRed() {
+  static VigilanteRed vigilante;
+  static bool leido = false, routerFiable = false, yaReinicio = false;
+  static bool pingEnviado = false;
+  static unsigned long ultima = 0;
+
+  if (WiFi.status() != WL_CONNECTED || Actualizador::descargando()) {
+    pingEnviado = false;
+    return;
+  }
+  if (pingEnviado && millis() - ultima < 60000) return;
+  ultima = millis();
+
+  if (!leido) {
+    leido = true;
+    Preferences nvs;
+    nvs.begin("red", true);
+    routerFiable = nvs.getBool("ping", false);
+    yaReinicio = nvs.getBool("reinicio", false);
+    nvs.end();
+  }
+  if (pingEnviado) {
+    bool senal = senalRed;
+    if ((routerRespondio && !routerFiable) || (senal && yaReinicio)) {
+      // Si tras reiniciar hay red pero el router sigue callado, es que no
+      // contesta a los ping (se cambió de router): deja de ser referencia.
+      routerFiable = routerRespondio;
+      if (senal) yaReinicio = false;
+      Preferences nvs;
+      nvs.begin("red", false);
+      nvs.putBool("ping", routerFiable);
+      nvs.putBool("reinicio", yaReinicio);
+      nvs.end();
+    }
+    AccionRed accion = vigilante.comprobar(senal, routerFiable, yaReinicio);
+    if (accion == AccionRed::Reconectar) {
+      registrarEvento("Red: el router no responde, se reconecta el WiFi");
+      guardarFallo("El router no respondia; se reconecto el WiFi");
+      pingEnviado = false;
+      WiFi.reconnect();
+      return;
+    }
+    if (accion == AccionRed::Reiniciar) {
+      guardarFallo("El router no respondia; se reinicio la estacion");
+      Preferences nvs;
+      nvs.begin("red", false);
+      nvs.putBool("reinicio", true);
+      nvs.end();
+      respaldarLecturasEnRam();
+      ESP.restart();
+    }
+  }
+  senalRed = false;
+  pingEnviado = true;
+  enviarPing();
+}
+
 // --- ACCESO A LOS SENSORES ---
 // Cada sensor se reinicializa cuando falla, para que se recupere solo si
 // estaba ausente al arrancar o si se reconecta después.
@@ -950,6 +1051,12 @@ void setup() {
   mutexTls = xSemaphoreCreateMutex();
   Serial.begin(115200);
   registrarEvento("Arranque - firmware " + String(firmwareVersion) + " (" + String(firmwareBuildDate) + ")");
+  {
+    Preferences nvs;
+    nvs.begin("red", false);
+    ultimoFallo = nvs.getString("fallo", "Ninguno");
+    nvs.end();
+  }
   Actualizador::iniciar();
   cargarCredenciales();
   Wire.begin(21, 22); 
@@ -1063,6 +1170,8 @@ void loop() {
   } else {
     tiempoSinWiFi = 0;
   }
+
+  vigilarRed();
 
   // Reintentar NTP (1 vez por minuto) hasta conseguir una hora válida.
   static unsigned long ultimoIntentoNTP = 0;

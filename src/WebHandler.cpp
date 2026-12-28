@@ -63,9 +63,14 @@ String htmlTemplate;
 // Las carga main.cpp desde NVS (ver cargarCredenciales()).
 extern String webUsuario;
 extern String webClave;
+extern String ultimoFallo;
+extern void marcarSenalRed();
 
 bool requiereAuth() {
-    if (server.authenticate(webUsuario.c_str(), webClave.c_str())) return true;
+    if (server.authenticate(webUsuario.c_str(), webClave.c_str())) {
+        marcarSenalRed();
+        return true;
+    }
     server.requestAuthentication(BASIC_AUTH, "estacion-clima", "Acceso denegado");
     return false;
 }
@@ -364,6 +369,7 @@ void handleDiagJson() {
     json += "\"cpu\":" + String(ESP.getCpuFreqMHz()) + ",";
     json += "\"eco\":" + String(modoEco ? 1 : 0) + ",";
     json += "\"gmt\":" + String(gmtOffset_sec / 3600.0, 1) + ",";
+    json += "\"fallo\":\"" + ultimoFallo + "\",";
     json += "\"log\":\"" + log + "\"";
     json += "}";
     server.send(200, "application/json", json);

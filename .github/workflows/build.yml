@@ -35,6 +35,8 @@ jobs:
           g++ -std=c++17 -Wall -Iinclude -I.pio/libdeps/esp32dev/ArduinoJson/src \
             test/ota_logica_test.cpp -o /tmp/ota_logica_test
           /tmp/ota_logica_test
+          g++ -std=c++17 -Wall -Iinclude test/vigilante_red_test.cpp -o /tmp/vigilante_red_test
+          /tmp/vigilante_red_test
       - name: Comprobar que los certificados del firmware validan a GitHub
         run: |
           P=~/.platformio/packages

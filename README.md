@@ -164,13 +164,19 @@ crea una red WiFi llamada `Estacion-Clima-Config`. Conecta un telefono o
 computadora a esa red y completa el portal de configuracion de WiFi.
 
 El portal permanece disponible durante 180 segundos. Las credenciales se
-guardan en el ESP32. Para borrarlas, usa el boton **Reset WiFi** del panel web
+guardan en el ESP32. Para borrarlas, usa el boton **Borrar WiFi** del panel web
 o elimina las credenciales y reinicia el dispositivo.
 
 Si hay una red guardada pero no esta disponible al arrancar (por ejemplo, el
 router tarda tras un apagon), el portal se abre 180 segundos y despues el equipo
 sigue sin conexion: mide, guarda las lecturas en la cola offline y reintenta el
 WiFi. Para volver a abrir el portal, reinicia el equipo.
+
+Una vez por minuto comprueba tambien que el router responde a un ping. Tras 5
+minutos sin respuesta reconecta el WiFi y a los 15 se reinicia; si eso no lo
+arregla, el siguiente reinicio espera 2 horas. Un router que nunca contesta al
+ping no activa esta vigilancia. El ultimo fallo se guarda y aparece en el
+diagnostico aunque se vaya la luz.
 
 Cuando la conexion es correcta, el dispositivo configura NTP usando
 `pool.ntp.org` y la zona horaria guardada (UTC-6 por defecto, ajustable desde
@@ -293,7 +299,8 @@ cola.
 - La conexion HTTPS se valida con los certificados raiz incluidos en el firmware.
 - Se comprueban tamano y SHA-256 antes de activar la particion. Ante cualquier
   fallo sigue la version actual y se reintenta en el siguiente ciclo.
-- La version nueva queda a prueba hasta que funciona 60 segundos con WiFi. Si se
+- La version nueva queda a prueba hasta que funciona 60 segundos con WiFi y se
+  comprueba que la red responde. Si se
   reinicia antes, o no lo consigue en 10 minutos, vuelve la anterior. Tras dos
   fallos, esa version ya no se reinstala sola (el boton del panel si lo permite).
   Esta prueba tambien se aplica a las cargas por ArduinoOTA.
@@ -313,11 +320,11 @@ protegela con verificacion en dos pasos.
 Si usas Git en tu equipo, subir el tag hace lo mismo:
 
 ```bash
-git tag v1.5.3
+git tag v1.5.4
 ```
 
 ```bash
-git push origin v1.5.3
+git push origin v1.5.4
 ```
 
 El workflow `release.yml` compila con la version del tag y publica
