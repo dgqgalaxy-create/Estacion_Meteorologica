@@ -53,12 +53,12 @@ jobs:
           UA=Estacion-Meteorologica-ESP32
           REPO=dgqgalaxy-create/Estacion_Meteorologica
           curl -sSf --http1.0 -A "$UA" -H "$AUTH" -D api.txt -o release.json "https://api.github.com/repos/$REPO/releases/latest"
-          ! grep -i '^transfer-encoding' api.txt
+          if grep -i '^transfer-encoding' api.txt; then exit 1; fi
           TAG=$(jq -r .tag_name release.json)
           TAM=$(jq -r '.assets[] | select(.name == "firmware.bin") | .size' release.json)
           SHA=$(jq -r '.assets[] | select(.name == "firmware.bin") | .digest' release.json)
           curl -sSfL --http1.0 -A "$UA" -D bin.txt -o firmware.bin "https://github.com/$REPO/releases/download/$TAG/firmware.bin"
-          ! grep -i '^transfer-encoding' bin.txt
+          if grep -i '^transfer-encoding' bin.txt; then exit 1; fi
           grep -i "^content-length: $TAM" bin.txt
           [ "sha256:$(sha256sum firmware.bin | cut -d' ' -f1)" = "$SHA" ]
           echo "Respuestas correctas para $TAG ($TAM bytes, $SHA)"
