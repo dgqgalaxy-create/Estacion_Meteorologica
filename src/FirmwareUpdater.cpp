@@ -267,8 +267,9 @@ void tareaActualizar(void*) {
   // Una sola conexión TLS a la vez: dos simultáneas pueden agotar la RAM.
   xSemaphoreTake(mutexTls, portMAX_DELAY);
   // GitHub envía cuatro certificados con claves P-384. Validarlos a 80 MHz (Modo
-  // Eco) tarda tanto que el servidor puede cerrar la conexión.
-  setCpuFrequencyMhz(240);
+  // Eco) tarda tanto que el servidor puede cerrar la conexión. No usar 240 MHz:
+  // obliga a reiniciar el PLL, que comparte con la radio, y se cae el WiFi.
+  setCpuFrequencyMhz(160);
   comprobar();   // función aparte: sus objetos se destruyen antes de borrar la tarea
   aplicarFrecuenciaCpu();
   xSemaphoreGive(mutexTls);
