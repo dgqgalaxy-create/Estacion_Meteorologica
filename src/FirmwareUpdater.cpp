@@ -24,6 +24,7 @@ extern const char* firmwareVersion;
 extern SemaphoreHandle_t mutexTls;
 extern void registrarEvento(const String&);
 extern void respaldarLecturasEnRam();
+extern void aplicarFrecuenciaCpu();
 
 // Un firmware recién instalado queda "a prueba" hasta que Actualizador lo
 // confirme. Sin esta función, el core lo daría por bueno antes de setup().
@@ -61,6 +62,18 @@ void anotar(const String& texto) {
   registrarEvento("AutoOTA: " + texto);
 }
 
+// Texto para el diagnóstico: un código negativo de HTTPClient solo dice que no
+// hubo conexión; el error de TLS y el tiempo dicen por qué.
+String describirFallo(int codigo, WiFiClientSecure& cliente, unsigned long inicio) {
+  String texto = "HTTP " + String(codigo);
+  if (codigo < 0) {
+    char detalle[80] = "";
+    int tls = cliente.lastError(detalle, sizeof(detalle));
+    texto += ", TLS " + String(tls);
+  }
+  return texto + ", " + String(millis() - inicio) + " ms";
+}
+
 void configurarHttp(WiFiClientSecure& cliente, HTTPClient& http) {
   cliente.setCACertBundle(certificadosRaiz);
   cliente.setHandshakeTimeout(20);
@@ -83,10 +96,12 @@ bool consultarRelease(ReleaseInfo& info) {
   http.addHeader("Accept", "application/vnd.github+json");
   http.addHeader("X-GitHub-Api-Version", "2022-11-28");
 
+  unsigned long inicio = millis();
   int codigo = http.GET();
   if (codigo != HTTP_CODE_OK) {
+    String fallo = describirFallo(codigo, cliente, inicio);
     http.end();
-    anotar("GitHub no disponible (HTTP " + String(codigo) + ")");
+    anotar("GitHub no disponible (" + fallo + ")");
     return false;
   }
   const char* error = analizarRelease(http.getStream(), info);
@@ -119,10 +134,12 @@ const char* instalar(const ReleaseInfo& info) {
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);   // GitHub responde 302 hacia su CDN
   if (!http.begin(cliente, url)) return "no se pudo preparar la descarga";
 
+  unsigned long inicio = millis();
   int codigo = http.GET();
   if (codigo != HTTP_CODE_OK) {
+    String fallo = describirFallo(codigo, cliente, inicio);
     http.end();
-    Serial.printf("[AutoOTA] La descarga devolvio HTTP %d\n", codigo);
+    anotar("descarga: " + fallo);
     return "descarga rechazada";
   }
   if (http.getSize() != (int)info.tamano) {
@@ -249,7 +266,11 @@ void comprobar() {
 void tareaActualizar(void*) {
   // Una sola conexión TLS a la vez: dos simultáneas pueden agotar la RAM.
   xSemaphoreTake(mutexTls, portMAX_DELAY);
+  // GitHub envía cuatro certificados con claves P-384. Validarlos a 80 MHz (Modo
+  // Eco) tarda tanto que el servidor puede cerrar la conexión.
+  setCpuFrequencyMhz(240);
   comprobar();   // función aparte: sus objetos se destruyen antes de borrar la tarea
+  aplicarFrecuenciaCpu();
   xSemaphoreGive(mutexTls);
   tareaActiva = false;
   vTaskDelete(NULL);

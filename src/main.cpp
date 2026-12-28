@@ -354,12 +354,17 @@ void cargarCredenciales() {
 // --- GESTIÓN DE ENERGÍA Y MODO ECO ---
 bool modoEco = false;
 
+// Frecuencia normal según el modo elegido. El actualizador la sube mientras usa
+// TLS y la restaura con esta función.
+void aplicarFrecuenciaCpu() {
+  setCpuFrequencyMhz(modoEco ? 80 : 160);
+}
+
 void aplicarModoEco() {
+  aplicarFrecuenciaCpu();
   if (modoEco) {
-    setCpuFrequencyMhz(80);
     registrarEvento("Energía: Modo Eco activado (80 MHz, Modem-Sleep)");
   } else {
-    setCpuFrequencyMhz(160);
     registrarEvento("Energía: Modo Estándar (160 MHz, Modem-Sleep)");
   }
 }
