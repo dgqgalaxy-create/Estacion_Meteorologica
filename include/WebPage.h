@@ -478,7 +478,9 @@ const char index_html[] PROGMEM = R"rawliteral(
     <script>
         const ctx = document.getElementById('mainChart').getContext('2d');
         
-        const labels = Array.from({length: 96}, (_, i) => `-${95-i}h`);
+        // Cada dia ocupa 24 posiciones, una por hora del reloj (0 a 23)
+        const dias = ['Hace 3 dias', 'Hace 2 dias', 'Ayer', 'Hoy'];
+        const labels = Array.from({length: 96}, (_, i) => `${dias[Math.floor(i / 24)]} ${i % 24}h`);
 
         const isDarkMode = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
         const gridColor = isDarkMode ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)';

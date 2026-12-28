@@ -20,7 +20,8 @@ extern float tempMax; extern float tempMin;
 extern float humMax; extern float humMin;
 extern float presMax; extern float presMin;
 
-extern bool sendToSheetsEnabled;
+extern volatile bool sendToSheetsEnabled;
+extern void guardarEnvioActivo(bool);
 extern unsigned long intervaloEnvio;
 extern void guardarIntervalo(unsigned long);
 extern String obtenerHora();
@@ -140,7 +141,7 @@ void handleRoot() {
 
 void handleToggle() {
     if (!autorizarAccion()) return;
-    sendToSheetsEnabled = !sendToSheetsEnabled;
+    guardarEnvioActivo(!sendToSheetsEnabled);
     server.sendHeader("Location", "/");
     server.send(303);
 }

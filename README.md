@@ -202,7 +202,7 @@ Desde el panel puedes:
 - Configurar la URL de Google Sheets.
 - Cambiar el intervalo de lectura/envio entre 5 y 86400 segundos (hasta 24 horas).
 - Cambiar la zona horaria (diferencia con UTC en horas).
-- Forzar un reintento del ultimo envio.
+- Reenviar de inmediato las lecturas pendientes.
 - Ver una pagina de diagnostico (RAM, motivo de reinicio, WiFi, log de eventos).
 - Borrar las credenciales WiFi.
 
@@ -227,7 +227,7 @@ curl -u admin:TU_CLAVE -d segundos=30 http://estacion-clima.local/setinterval
 | `POST /setsheetsurl` (`url=...`) | Guarda la URL de Google Sheets en NVS |
 | `POST /setalerts` (`...`) | Guarda umbrales de alerta (`on`, `tmax`, `tmin`, `hmax`, `hmin`) |
 | `POST /seteco` (`eco=1`) | Activa o desactiva el Modo Eco (80 MHz frente a 160 MHz) |
-| `POST /retry` | Reintenta el ultimo envio |
+| `POST /retry` | Reenvia ya las lecturas pendientes de la cola |
 | `POST /resetwifi` | Borra la configuracion WiFi y reinicia |
 
 ## Google Sheets
@@ -341,6 +341,8 @@ src/
 scripts/
   ota_auth.py       Pasa a la carga OTA la contrasena de config.h
 platformio.ini      Placa, framework y dependencias
+.github/workflows/
+  build.yml         Comprueba en GitHub que el firmware compila
 ```
 
 ## Funcionamiento interno
@@ -356,8 +358,8 @@ registros, y comienza el envio a Google Sheets. Las lecturas validas se
 conservan como respaldo si un sensor falla temporalmente.
 
 El historial y los maximos/minimos viven en memoria RAM y se reinician al
-reiniciar el ESP32. Persisten en NVS el intervalo de envio, la zona horaria y
-los umbrales de alerta; en LittleFS persiste la cola de lecturas pendientes de
+reiniciar el ESP32. Persisten en NVS el intervalo de envio, si el envio esta
+pausado, la zona horaria y los umbrales de alerta; en LittleFS persiste la cola de lecturas pendientes de
 Google Sheets.
 
 ## Seguridad y notas

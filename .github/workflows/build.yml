@@ -1,0 +1,27 @@
+# Comprueba que el firmware compila. No publica ni instala nada.
+name: Compilar firmware
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install platformio
+      - name: Crear un config.h de prueba
+        run: |
+          cat > include/config.h <<'EOF'
+          #define GOOGLE_SCRIPT_URL "https://script.google.com/macros/s/PRUEBA/exec"
+          #define WEB_USERNAME "admin"
+          #define WEB_PASSWORD "solo-para-compilar"
+          EOF
+      - run: pio run

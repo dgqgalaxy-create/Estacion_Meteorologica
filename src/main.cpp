@@ -57,7 +57,7 @@ float tempMax = -100.0, tempMin = 100.0;
 float humMax = 0.0, humMin = 100.0;
 float presMax = 0.0, presMin = 2000.0;
 
-bool sendToSheetsEnabled = true;
+volatile bool sendToSheetsEnabled = true;   // se persiste en NVS
 unsigned long intervaloEnvio = 10000;
 
 const char* ntpServer = "pool.ntp.org";
@@ -97,6 +97,19 @@ class Bloqueo {
     Bloqueo& operator=(const Bloqueo&) = delete;
 };
 
+// --- CAUSAS DE ERROR (LED de error) ---
+// Cada causa tiene su propio aviso: que el sensor lea bien no debe apagar un
+// fallo de envío, ni al revés. El loop decide qué muestra el LED.
+volatile bool errorSensor = false;
+volatile bool errorEnvio = false;
+
+void actualizarLedError() {
+  if (errorSensor) ledError.parpadear(100);
+  else if (errorEnvio) ledError.parpadear(200);
+  else ledError.apagar();
+  ledError.actualizar();
+}
+
 // --- VARIABLES DE ESTADO PARA LA WEB ---
 // Punteros a textos constantes: asignarlos es atómico y no necesita mutex.
 const char* volatile estadoWifiWeb = "Desconectado";
@@ -128,7 +141,6 @@ String alertaWeb = "Sin alertas";
 
 // --- DATOS PERSISTENTES PARA REINTENTOS Y RESPALDO ---
 float lastTemp = 0.0, lastHum = 0.0, lastPres = 0.0;
-time_t lastTs = 0;
 bool lecturaValida = false;
 
 // URL de Google Sheets en uso. Se persiste en NVS (configurable desde el panel);
@@ -254,6 +266,13 @@ void guardarIntervalo(unsigned long nuevoIntervalo) {
   preferences.putULong("intervalo", nuevoIntervalo);
   preferences.end();
   intervaloEnvio = nuevoIntervalo;
+}
+
+void guardarEnvioActivo(bool activo) {
+  preferences.begin("config", false);
+  preferences.putBool("enviar", activo);
+  preferences.end();
+  sendToSheetsEnabled = activo;
 }
 
 // --- ZONA HORARIA (persistida en NVS, configurable desde el panel) ---
@@ -605,7 +624,7 @@ void drenarLotePendientes() {
       ledSensor.apagar();
       if (!ok) {
         estadoSheetsWeb = "Error envío";
-        ledError.parpadear(200);
+        errorEnvio = true;
         registrarEvento("Cola: envio bloqueado (" + motivo + ")");
         fallo = true;
         break; // se reintenta desde esta lectura en el próximo ciclo
@@ -621,9 +640,12 @@ void drenarLotePendientes() {
   }
   if (!fallo) {
     estadoSheetsWeb = "OK";
-    ledError.apagar();
+    errorEnvio = false;
   }
 }
+
+// Petición de reenvío inmediato desde el panel (botón "Reintentar Envío")
+volatile bool reenviarYa = false;
 
 // Tarea dedicada a los envíos: pila propia (12 KB) para el handshake TLS.
 void tareaEnvio(void* param) {
@@ -635,6 +657,8 @@ void tareaEnvio(void* param) {
   for (;;) {
     if (!sendToSheetsEnabled) {
       estadoSheetsWeb = "Pausado";
+      errorEnvio = false;
+      reenviarYa = false;
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
@@ -667,7 +691,7 @@ void tareaEnvio(void* param) {
           registrarEvento("Sheets: envio recuperado");
           envioFallando = false;
         }
-        ledError.apagar();
+        errorEnvio = false;
         estadoSheetsWeb = "OK";
       } else {
         if (!envioFallando) {
@@ -675,14 +699,15 @@ void tareaEnvio(void* param) {
           envioFallando = true;
         }
         estadoSheetsWeb = "Error envío";
-        ledError.parpadear(200);
+        errorEnvio = true;
         encolarLectura(lec); // conservar la lectura
       }
       continue;
     }
 
     // 2) Sin lecturas nuevas: reenviar lote pendiente cada 15 s
-    if (colaPendiente > 0 && millis() - ultimoDrenaje >= 15000) {
+    if (colaPendiente > 0 && (reenviarYa || millis() - ultimoDrenaje >= 15000)) {
+      reenviarYa = false;
       ultimoDrenaje = millis();
       drenarLotePendientes();
     }
@@ -697,9 +722,15 @@ void encolarParaEnvio(const Lectura& lec) {
   }
 }
 
+// Toda lectura cuyo envío falla queda en la cola offline, así que reintentar es
+// vaciarla ya, sin esperar al próximo ciclo ni repetir lecturas ya enviadas.
 void reintentarEnvioAhora() {
-  if (!lecturaValida) return; // aún no hay nada que enviar
-  encolarParaEnvio({ lastTs, lastTemp, lastHum, lastPres });
+  if (!sendToSheetsEnabled) return;
+  if (colaPendiente <= 0) {
+    registrarEvento("Reintento: no hay lecturas pendientes");
+    return;
+  }
+  reenviarYa = true;
   estadoSheetsWeb = "Reintentando...";
 }
 
@@ -770,17 +801,16 @@ void leerSensor() {
         registrarEvento("Sensor: lectura recuperada");
         sensorEnError = false;
       }
-      ledError.apagar();
+      errorSensor = false;
       estadoSensorWeb = "OK";
       
       lastTemp = temperature;
       lastHum = humidity;
       lastPres = pressure;
-      lastTs = marcaTiempo();
       lecturaValida = true;
 
       // La tarea de envío publica la lectura (el bucle no hace red)
-      encolarParaEnvio({ lastTs, temperature, humidity, pressure });
+      encolarParaEnvio({ marcaTiempo(), temperature, humidity, pressure });
       return;
     }
     
@@ -801,7 +831,7 @@ void leerSensor() {
     registrarEvento("Sensor: error de lectura");
     sensorEnError = true;
   }
-  ledError.parpadear(100);
+  errorSensor = true;
 }
 
 void configModeCallback (WiFiManager *myWiFiManager) {
@@ -812,6 +842,16 @@ void configModeCallback (WiFiManager *myWiFiManager) {
   digitalWrite(12, HIGH); 
 }
 
+// Secuencia de LEDs durante la OTA: uno, otro, otro y los tres encendidos.
+// El loop está detenido mientras se recibe el firmware, así que se avanza desde
+// los avisos de progreso.
+void mostrarProgresoOTA() {
+  int paso = (millis() / 200) % 4;
+  digitalWrite(12, paso == 0 || paso == 3);
+  digitalWrite(14, paso == 1 || paso == 3);
+  digitalWrite(27, paso == 2 || paso == 3);
+}
+
 void configurarOTA() {
   ArduinoOTA.setHostname("estacion-clima");
   ArduinoOTA.setPassword(WEB_PASSWORD);   // Contraseña definida en include/config.h
@@ -820,6 +860,14 @@ void configurarOTA() {
   });
   ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
     esp_task_wdt_reset();
+    mostrarProgresoOTA();
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    ledWifi.apagar(); ledSensor.apagar(); ledError.apagar();
+    // apagar() cancela el modo del LED WiFi: restaurarlo
+    if (WiFi.status() == WL_CONNECTED) ledWifi.pulsar(3000, 10);
+    else ledWifi.parpadear(100);
+    registrarEvento("OTA: fallo (codigo " + String((int)error) + ")");
   });
   ArduinoOTA.onEnd([]() {
     esp_task_wdt_reset();
@@ -849,6 +897,7 @@ void setup() {
 
   preferences.begin("config", true);
   intervaloEnvio = preferences.getULong("intervalo", 10000);
+  sendToSheetsEnabled = preferences.getBool("enviar", true);
   preferences.end();
 
   // URL de Google Sheets: la guardada en NVS o, si no existe, la de config.h
@@ -946,7 +995,10 @@ void loop() {
     configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
   }
   
-  ledWifi.actualizar(); ledSensor.actualizar(); ledError.actualizar();
+  // También aquí, para que el historial cambie de día aunque fallen los sensores
+  verificarCambioDeDia();
+
+  ledWifi.actualizar(); ledSensor.actualizar(); actualizarLedError();
 
   // Los envíos y el reenvío de la cola los hace la tarea 'envio';
   // aquí solo se toman lecturas al ritmo del intervalo configurado.
