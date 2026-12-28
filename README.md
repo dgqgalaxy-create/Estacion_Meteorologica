@@ -164,7 +164,7 @@ crea una red WiFi llamada `Estacion-Clima-Config`. Conecta un telefono o
 computadora a esa red y completa el portal de configuracion de WiFi.
 
 El portal permanece disponible durante 180 segundos. Las credenciales se
-guardan en el ESP32. Para borrarlas, usa el boton **Borrar WiFi** del panel web
+guardan en el ESP32. Para borrarlas, usa el boton **Borrar WiFi** del menu **Ajustes** del panel web
 o elimina las credenciales y reinicia el dispositivo.
 
 Si hay una red guardada pero no esta disponible al arrancar (por ejemplo, el
@@ -320,11 +320,11 @@ protegela con verificacion en dos pasos.
 Si usas Git en tu equipo, subir el tag hace lo mismo:
 
 ```bash
-git tag v1.5.4
+git tag v1.5.5
 ```
 
 ```bash
-git push origin v1.5.4
+git push origin v1.5.5
 ```
 
 El workflow `release.yml` compila con la version del tag y publica

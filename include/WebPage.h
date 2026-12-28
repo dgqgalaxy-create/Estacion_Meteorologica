@@ -12,8 +12,8 @@ const char index_html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Estación Clima Pro</title>
 <style>
-:root{--bg:#fff;--ink:#12222e;--mut:#566873;--line:#dbe3e7;--soft:#f1f5f7;--acc:#17619f;--on:#fff;--temp:#c8480f;--hum:#1f6fb2;--ok:#1c7f4b;--warn:#a86200;--bad:#c22f2f;color-scheme:light}
-@media(prefers-color-scheme:dark){:root{--bg:#101a22;--ink:#e8eff3;--mut:#9fb1bc;--line:#2a3a46;--soft:#18252f;--acc:#7dbcf0;--on:#0c1a26;--temp:#e0692f;--hum:#4596d6;--ok:#58c48a;--warn:#e5a540;--bad:#f28080;color-scheme:dark}}
+:root{--bg:#fff;--ink:#12222e;--mut:#566873;--line:#dbe3e7;--soft:#f1f5f7;--acc:#17619f;--temp:#c8480f;--hum:#1f6fb2;--ok:#1c7f4b;--warn:#a86200;--bad:#c22f2f;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101a22;--ink:#e8eff3;--mut:#9fb1bc;--line:#2a3a46;--soft:#18252f;--acc:#7dbcf0;--temp:#e0692f;--hum:#4596d6;--ok:#58c48a;--warn:#e5a540;--bad:#f28080;color-scheme:dark}}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
 .in{max-width:1080px;margin:auto;padding:0 20px}
@@ -35,9 +35,11 @@ header>svg{position:absolute;inset:0;width:100%;height:100%}
 .c1{fill:#2b6f8f}.c2{fill:#1c5560}.c3{fill:#123c40}
 .alba .c1,.ocaso .c1{fill:#7a4560}.alba .c2,.ocaso .c2{fill:#4d3150}.alba .c3,.ocaso .c3{fill:#2b2138}
 .noche .c1{fill:#182b4a}.noche .c2{fill:#101f38}.noche .c3{fill:#0a1527}
-header .in{position:relative;min-height:400px;padding-top:22px;padding-bottom:150px}
-.top{display:flex;justify-content:space-between;gap:16px}
-.big{font-size:clamp(88px,17vw,150px);line-height:1;font-weight:300;letter-spacing:-.04em;margin:26px 0 8px -4px}
+header .in{position:relative;min-height:400px;padding-top:14px;padding-bottom:150px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:16px}
+.top button{color:#fff;border-color:#fff9;background:#0003;margin-left:6px}
+.top button:hover{background:#0006}
+.big{font-size:clamp(88px,17vw,150px);line-height:1;font-weight:300;letter-spacing:-.04em;margin:22px 0 8px -4px}
 .big small{font-size:.42em;vertical-align:.95em;letter-spacing:0}
 header p{font-size:18px}
 /* Medidas */
@@ -76,16 +78,20 @@ input:checked{background:var(--acc)}
 input:checked::after{left:23px}
 button{font:inherit;font-weight:600;height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--line);background:none;color:var(--acc);cursor:pointer}
 button:hover{background:var(--soft)}
-.pri{background:var(--acc);color:var(--on);border-color:var(--acc)}
-.pri:hover{background:var(--acc);filter:brightness(1.1)}
 .del{color:var(--bad)}
 :focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-.acc{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
+.acc{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
 .acc form{margin:0}
+.todo{flex:1 1 100%}
+h3{font-size:17px;margin:30px 0 4px}
+dialog{width:min(520px,100%);height:100%;max-width:none;max-height:none;margin:0 0 0 auto;padding:0 20px 32px;border:0;background:var(--bg);color:var(--ink);overscroll-behavior:contain}
+dialog::backdrop{background:#0009}
+.tit{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:center;background:var(--bg);padding:14px 0;border-bottom:1px solid var(--line)}
+.tit h2{margin:0}
 .umb{display:grid;grid-template-columns:1fr auto auto;gap:8px 12px;align-items:center;margin:14px 0}
 summary{cursor:pointer;min-height:44px;padding:9px 0;color:var(--acc);font-weight:600}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);padding:16px;border-radius:8px;font:13px/1.6 ui-monospace,Consolas,monospace;margin:0}
-@media(max-width:760px){.dos{grid-template-columns:1fr}.dos>*+*{margin-top:34px}.med{grid-template-columns:1fr 1fr}header .in{min-height:360px}}
+@media(max-width:760px){.dos{grid-template-columns:1fr}.med{grid-template-columns:1fr 1fr}header .in{min-height:360px}h1{font-size:15px}.top{gap:8px}.top button{padding:0 10px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -99,7 +105,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);padding:1
 <path class="c3" d="M0 372c200-26 380-22 600-6s400 4 600-14v48H0z"/>
 </svg>
 <div class="in">
-<div class="top"><h1>Estación Clima Pro</h1><span id="hora">%TIEMPO%</span></div>
+<div class="top"><h1>Estación Clima Pro</h1><div class="ctl"><span id="hora">%TIEMPO%</span><button id="abrir">Ajustes</button></div></div>
 <div class="big"><span id="temp">%TEMPERATURA%</span><small>°C</small></div>
 <p>Sensación de <span id="hi">%SENSACION%</span> °C</p>
 <p>Hoy: mínima <span id="tmin">%TEMP_MIN%</span>°, máxima <span id="tmax">%TEMP_MAX%</span>°</p>
@@ -123,21 +129,38 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);padding:1
 <table><thead><tr><th>Día</th><th>Temp. mín.</th><th>Temp. máx.</th><th>Hum. mín.</th><th>Hum. máx.</th></tr></thead><tbody id="dias"></tbody></table></details>
 </section>
 
-<section class="dos">
-<div>
+<section>
 <h2>Estado</h2>
+<div class="dos est"><div>
 <div class="fila"><span>WiFi</span><b class="p" id="wifi">%ESTADO_WIFI%</b></div>
 <div class="fila"><span>Sensor</span><b class="p" id="sensor">%ESTADO_SENSOR%</b></div>
 <div class="fila"><span>Google Sheets</span><b class="p" id="sheets">%ESTADO_SHEETS%</b></div>
+<div class="fila"><span>Alertas</span><b class="p" id="alerta">%ALERTA%</b></div>
 <div class="fila"><span>Envío de datos</span><b id="estado">%ESTADO%</b></div>
+</div><div>
 <div class="fila"><span>Actualizaciones</span><b id="ota">%AUTO_ESTADO%</b></div>
 <div class="fila"><span>Firmware</span><b><span id="version">%FIRMWARE_VERSION%</span> <span class="mut" id="actualizado">%FIRMWARE_DATE%</span></b></div>
 <div class="fila"><span>Procesador</span><b id="cpu">%CPU_FREQ% MHz</b></div>
 <div class="fila"><span>Red</span><b><span id="ip">%IP%</span> <span class="mut"><span id="rssi">%RSSI%</span> dBm</span></b></div>
+</div></div>
+</section>
+
+<section>
+<details id="diag"><summary>Diagnóstico</summary><pre id="diagText">Cargando...</pre></details>
+</section>
+</main>
+
+<dialog id="menu" aria-labelledby="tm">
+<div class="tit"><h2 id="tm">Ajustes</h2><button id="cerrar">Cerrar</button></div>
+<h3>Medición y envío</h3>
+<form class="fila" action="/setinterval" method="POST"><label for="seg">Medir cada (segundos)</label><span class="ctl"><input id="seg" type="number" name="segundos" value="%INTERVALO_SEC%" min="5" max="86400"><button>Guardar</button></span></form>
+<form class="fila" action="/settimezone" method="POST"><label for="gmt">Zona horaria (UTC)</label><span class="ctl"><input id="gmt" type="number" step="0.5" name="horas" value="%GMT_OFFSET%" min="-12" max="14"><button>Guardar</button></span></form>
+<form class="fila" action="/setsheetsurl" method="POST"><label for="url">URL de Google Sheets</label><span class="ctl todo"><input id="url" type="url" name="url" value="%SHEETS_URL%"><button>Guardar</button></span></form>
+<div class="acc">
+<form action="/toggle" method="POST" data-c="¿%TOGGLE_TEXT% de datos a Google Sheets?"><button>%TOGGLE_TEXT%</button></form>
+<form action="/retry" method="POST"><button>Reintentar envío</button></form>
 </div>
-<div>
-<h2>Alertas</h2>
-<p><b class="p" id="alerta">%ALERTA%</b></p>
+<h3>Alertas</h3>
 <form action="/setalerts" method="POST">
 <div class="umb">
 <span class="mut">Avisar si</span><span class="mut">baja de</span><span class="mut">sube de</span>
@@ -146,31 +169,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);padding:1
 </div>
 <div class="fila"><label class="ctl"><input type="checkbox" name="on" value="1" %ALERTA_CHECK%> Alertas activas</label><button>Guardar alertas</button></div>
 </form>
-</div>
-</section>
-
-<section>
-<h2>Ajustes</h2>
-<div class="dos"><div>
-<form class="fila" action="/setinterval" method="POST"><label for="seg">Medir cada (segundos)</label><span class="ctl"><input id="seg" type="number" name="segundos" value="%INTERVALO_SEC%" min="5" max="86400"><button>Guardar</button></span></form>
-<form class="fila" action="/settimezone" method="POST"><label for="gmt">Zona horaria (UTC)</label><span class="ctl"><input id="gmt" type="number" step="0.5" name="horas" value="%GMT_OFFSET%" min="-12" max="14"><button>Guardar</button></span></form>
-</div><div style="margin-top:0">
+<h3>Sistema</h3>
 <form class="fila sw" action="/seteco" method="POST"><label for="eco">Modo Eco <span class="mut">Baja el procesador a 80 MHz</span></label><input id="eco" type="checkbox" name="eco" value="1" %ECO_CHECK% onchange="this.form.submit()"></form>
 <form class="fila sw" action="/autoupdate" method="POST"><label for="aut">Auto-actualizar <span class="mut">Instala las versiones nuevas</span></label><input id="aut" type="checkbox" name="activa" value="1" %AUTO_CHECK% onchange="this.form.submit()"></form>
-</div></div>
-<form class="fila" action="/setsheetsurl" method="POST"><label for="url">URL de Google Sheets</label><input id="url" type="url" name="url" value="%SHEETS_URL%"><button>Guardar</button></form>
 <div class="acc">
-<form action="/toggle" method="POST"><button class="pri">%TOGGLE_TEXT%</button></form>
-<form action="/retry" method="POST"><button>Reintentar envío</button></form>
 <form action="/checkupdate" method="POST"><button>Buscar actualización</button></form>
-<form action="/resetwifi" method="POST" onsubmit="return confirm('¿Borrar la red WiFi guardada? Tendrás que configurarla de nuevo.')"><button class="del">Borrar WiFi</button></form>
+<form action="/resetwifi" method="POST" data-c="¿Borrar la red WiFi guardada? Tendrás que configurarla de nuevo."><button class="del">Borrar WiFi</button></form>
 </div>
-</section>
-
-<section>
-<details id="diag"><summary>Diagnóstico</summary><pre id="diagText">Cargando...</pre></details>
-</section>
-</main>
+</dialog>
 <script>
 const $=i=>document.getElementById(i),put=(i,v)=>{$(i).textContent=v},dias=['Hace 3 días','Hace 2 días','Ayer','Hoy'];
 let T=[],H=[];
@@ -269,6 +275,12 @@ function diagnostico(){json('/api/diag',d=>{
     f('Pendientes',d.pendientes),f('Flash',d.flash+' B, programa '+d.sketch+', libre '+d.sketchLibre),
     f('CPU / SDK',d.cpu+' MHz  '+d.sdk),f('Último fallo',d.fallo),'','Eventos:',...d.log.split(' | ')].join('\n'));
 })}
+// Todo lo que cambia algo esta en el menu; lo delicado, ademas, se confirma
+const m=$('menu');
+$('abrir').onclick=()=>m.showModal();
+$('cerrar').onclick=()=>m.close();
+m.onclick=e=>{if(e.target==m&&e.clientX<m.getBoundingClientRect().left)m.close()};
+document.querySelectorAll('[data-c]').forEach(f=>f.onsubmit=()=>confirm(f.dataset.c));
 marcar();historial();actual();diagnostico();
 addEventListener('resize',()=>{pintar();cielo($('hora').textContent)});
 setInterval(historial,15000);setInterval(actual,10000);setInterval(()=>{if($('diag').open)diagnostico()},20000);
