@@ -185,7 +185,7 @@ function cielo(hora){
   // En pantallas estrechas solo se ve el centro del dibujo: se deja a la derecha del texto
   const c=$('cielo'),v=400*c.clientWidth/c.clientHeight,m=v<800,a=$('astro');
   a.setAttribute('r',m?32:44);
-  a.setAttribute('cx',m?600+v*(.12+x*.22):620+x*400);
+  a.setAttribute('cx',m?600+v*(.28+x*.12):620+x*400);
   a.setAttribute('cy',m?145-Math.sin(Math.PI*x)*35:230-Math.sin(Math.PI*x)*145);
 }
 
