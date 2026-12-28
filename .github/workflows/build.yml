@@ -44,3 +44,21 @@ jobs:
           "$B-objcopy" -O binary --only-section=.rodata.embedded x509_crt_bundle.S.obj raices.bin
           python "$GITHUB_WORKSPACE/scripts/check_ca.py" raices.bin api.github.com github.com \
             objects.githubusercontent.com release-assets.githubusercontent.com
+      # El ESP32 pide HTTP/1.0 para no recibir la respuesta por trozos, y
+      # necesita el Content-Length de la descarga
+      - name: Comprobar las respuestas de GitHub que espera el firmware
+        env:
+          AUTH: "Authorization: Bearer ${{ github.token }}"
+        run: |
+          UA=Estacion-Meteorologica-ESP32
+          REPO=dgqgalaxy-create/Estacion_Meteorologica
+          curl -sSf --http1.0 -A "$UA" -H "$AUTH" -D api.txt -o release.json "https://api.github.com/repos/$REPO/releases/latest"
+          ! grep -i '^transfer-encoding' api.txt
+          TAG=$(jq -r .tag_name release.json)
+          TAM=$(jq -r '.assets[] | select(.name == "firmware.bin") | .size' release.json)
+          SHA=$(jq -r '.assets[] | select(.name == "firmware.bin") | .digest' release.json)
+          curl -sSfL --http1.0 -A "$UA" -D bin.txt -o firmware.bin "https://github.com/$REPO/releases/download/$TAG/firmware.bin"
+          ! grep -i '^transfer-encoding' bin.txt
+          grep -i "^content-length: $TAM" bin.txt
+          [ "sha256:$(sha256sum firmware.bin | cut -d' ' -f1)" = "$SHA" ]
+          echo "Respuestas correctas para $TAG ($TAM bytes, $SHA)"

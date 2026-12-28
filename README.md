@@ -343,6 +343,9 @@ En el monitor serie debe verse, en unos dos minutos:
 [AutoOTA] version 1.5.0 confirmada
 ```
 
+Abre el monitor justo despues de la carga y no lo cierres: abrirlo suele reiniciar
+el ESP32, y un reinicio durante la prueba hace volver a la version anterior.
+
 Para probar la vuelta atras, desconecta la alimentacion antes de "confirmada": al
 encender debe aparecer `v1.5.0 no arranco bien; recuperada la version 1.4.9`.
 
