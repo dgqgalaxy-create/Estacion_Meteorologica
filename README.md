@@ -313,11 +313,11 @@ protegela con verificacion en dos pasos.
 Si usas Git en tu equipo, subir el tag hace lo mismo:
 
 ```bash
-git tag v1.5.2
+git tag v1.5.3
 ```
 
 ```bash
-git push origin v1.5.2
+git push origin v1.5.3
 ```
 
 El workflow `release.yml` compila con la version del tag y publica

@@ -114,8 +114,7 @@ void handleRoot() {
     html.replace("%ESTADO%", status);
     html.replace("%INTERVALO_SEC%", String(intervaloEnvio / 1000));
     html.replace("%GMT_OFFSET%", String(gmtOffset_sec / 3600.0, 1));
-    html.replace("%TOGGLE_TEXT%", sendToSheetsEnabled ? "<i class='bx bx-pause-circle'></i> Pausar Envío" : "<i class='bx bx-play-circle'></i> Reanudar Envío");
-    html.replace("%TOGGLE_CLASS%", sendToSheetsEnabled ? "btn-danger" : "btn-success");
+    html.replace("%TOGGLE_TEXT%", sendToSheetsEnabled ? "Pausar envío" : "Reanudar envío");
     html.replace("%IP%", WiFi.localIP().toString());
     html.replace("%RSSI%", String(WiFi.RSSI()));
     html.replace("%TIEMPO%", obtenerHora());
@@ -127,7 +126,6 @@ void handleRoot() {
     html.replace("%ESTADO_SHEETS%", String(estadoSheetsWeb));
 
     html.replace("%TENDENCIA%", tendenciaEstadoWeb);
-    html.replace("%ALERTA_CLASE%", alertaWeb == "Sin alertas" ? "dot-ok" : "dot-error");
     html.replace("%ALERTA%", alertaWeb);
     html.replace("%ALERTA_CHECK%", alertasEnabled ? "checked" : "");
     html.replace("%ALERTA_TMAX%", String(alertaTempMax, 1));
@@ -136,7 +134,6 @@ void handleRoot() {
     html.replace("%ALERTA_HMIN%", String(alertaHumMin, 0));
     html.replace("%SHEETS_URL%", obtenerSheetsUrl());
     html.replace("%ECO_CHECK%", modoEco ? "checked" : "");
-    html.replace("%ECO_ESTADO%", modoEco ? "Eco (80 MHz)" : "Estándar (160 MHz)");
     html.replace("%AUTO_CHECK%", Actualizador::habilitada() ? "checked" : "");
     html.replace("%AUTO_ESTADO%", Actualizador::estado());
     html.replace("%CPU_FREQ%", String(ESP.getCpuFreqMHz()));

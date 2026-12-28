@@ -224,7 +224,7 @@ void comprobar() {
   Serial.printf("[AutoOTA] Instalada %s, publicada %s\n", firmwareVersion, info.tag);
 
   if (!esMasNueva(info.tag, firmwareVersion)) {
-    estadoActual = "Al dia";
+    estadoActual = "Al día";
     anotar("sin version nueva (publicada " + String(info.tag) + ")");
     return;
   }
