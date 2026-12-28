@@ -4,7 +4,6 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Adafruit_BMP280.h>
-#include <Adafruit_AHTX0.h>
 #include <Wire.h>
 #include <Preferences.h>
 #include <ESPmDNS.h>
@@ -17,6 +16,7 @@
 #include <math.h>
 
 #include "config.h"
+#include "Aht20.h"
 #include "StatusLed.h" 
 #include "WebHandler.h" 
 
@@ -31,7 +31,10 @@ const char* firmwareBuildDate = __DATE__ " " __TIME__;
 
 // --- HARDWARE ---
 Adafruit_BMP280 bmp; 
-Adafruit_AHTX0 aht;
+Aht20 aht;
+bool ahtListo = false;
+bool bmpListo = false;
+uint8_t bmpDireccion = 0;
 
 StatusLed ledWifi(12);
 StatusLed ledSensor(14);
@@ -70,6 +73,7 @@ int currentDay = -1;
 // bucle. El loop solo encola lecturas; la tarea 'envio' (12 KB de pila) hace
 // las peticiones y el reenvío de la cola offline.
 struct Lectura {
+  time_t ts;   // época UTC de la medición; 0 si aún no había hora NTP
   float t;
   float h;
   float p;
@@ -106,6 +110,7 @@ String alertaWeb = "Sin alertas";
 
 // --- DATOS PERSISTENTES PARA REINTENTOS Y RESPALDO ---
 float lastTemp = 0.0, lastHum = 0.0, lastPres = 0.0;
+time_t lastTs = 0;
 bool lecturaValida = false;
 
 // URL de Google Sheets en uso. Se persiste en NVS (configurable desde el panel);
@@ -132,16 +137,21 @@ float calcularHeatIndex(float t, float h) {
 // --- GESTIÓN DEL TIEMPO Y RESET DIARIO ---
 // La hora solo es válida tras sincronizar NTP; sin eso la fecha queda en 1970
 // y rompería el historial/récords diarios con datos fantasma.
+// No se usa getLocalTime(): sin hora válida bloquea hasta 5 s por llamada.
+bool leerHoraLocal(struct tm* info) {
+  time_t ahora = time(nullptr);
+  localtime_r(&ahora, info);
+  return info->tm_year >= (2024 - 1900);
+}
+
 bool tiempoSincronizado() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 200)) return false;
-  return timeinfo.tm_year >= (2024 - 1900);
+  return leerHoraLocal(&timeinfo);
 }
 
 void verificarCambioDeDia() {
   struct tm timeinfo;
-  if (!tiempoSincronizado()) return;
-  if(!getLocalTime(&timeinfo)) return;
+  if (!leerHoraLocal(&timeinfo)) return;
 
   if (currentDay != timeinfo.tm_mday) {
     currentDay = timeinfo.tm_mday;
@@ -167,8 +177,7 @@ void verificarCambioDeDia() {
 
 String obtenerHora() {
   struct tm timeinfo;
-  if(!tiempoSincronizado()) return "--:--:--"; 
-  getLocalTime(&timeinfo);
+  if (!leerHoraLocal(&timeinfo)) return "--:--:--";
   char timeStringBuff[50];
   strftime(timeStringBuff, sizeof(timeStringBuff), "%H:%M:%S", &timeinfo);
   return String(timeStringBuff);
@@ -176,8 +185,7 @@ String obtenerHora() {
 
 String obtenerFecha() {
   struct tm timeinfo;
-  if (!tiempoSincronizado()) return "--/--/----";
-  getLocalTime(&timeinfo);
+  if (!leerHoraLocal(&timeinfo)) return "--/--/----";
   char buf[16];
   strftime(buf, sizeof(buf), "%d/%m/%Y", &timeinfo);
   return String(buf);
@@ -275,7 +283,7 @@ void guardarModoEco(bool eco) {
 
 void actualizarHistorial(float t, float h) {
   struct tm timeinfo;
-  if(getLocalTime(&timeinfo) && timeinfo.tm_year >= (2024 - 1900)) {
+  if (leerHoraLocal(&timeinfo)) {
       int hora = timeinfo.tm_hour;
       if(hora >= 0 && hora <= 23) {
           tempHistory[0][hora] = t;
@@ -399,7 +407,8 @@ bool inicializarFS() {
   return fsListo;
 }
 
-void encolarLectura(float t, float h, float p) {
+// Formato de cada línea: época,temp,hum,pres
+void encolarLectura(const Lectura& lec) {
   if (!fsListo) return;
   if (colaPendiente >= COLA_MAX) {
     registrarEvento("Cola: llena, se descarta lectura");
@@ -407,33 +416,65 @@ void encolarLectura(float t, float h, float p) {
   }
   File f = LittleFS.open(COLA_ARCHIVO, FILE_APPEND);
   if (f) {
-    f.printf("%.1f,%.1f,%.1f\n", t, h, p);
+    f.printf("%lu,%.1f,%.1f,%.1f\n", (unsigned long)lec.ts, lec.t, lec.h, lec.p);
     f.close();
     colaPendiente++;
   }
 }
 
-// Envía UNA lectura a Google Sheets y devuelve el código HTTP (negativo =
-// error de transporte; p. ej. -1 sin conexión, -11 timeout). Se considera
-// éxito 2xx/3xx.
-// IMPORTANTE: Apps Script responde siempre 302 y NO hay que seguir la
-// redirección (eso añade un segundo salto TLS a otro host que en redes
-// débiles se cuelga y bloquea el bucle). El 302 confirma que doPost se
-// ejecutó.
-int enviarLecturaHttp(float t, float h, float p) {
-  if (WiFi.status() != WL_CONNECTED) return -1;
+// Interpreta una línea de la cola. Acepta también el formato de firmwares
+// anteriores (temp,hum,pres), que no guardaba la hora.
+bool parsearLineaCola(const char* linea, Lectura& lec) {
+  unsigned long ts = 0;
+  if (sscanf(linea, "%lu,%f,%f,%f", &ts, &lec.t, &lec.h, &lec.p) == 4) {
+    lec.ts = (time_t)ts;
+    return true;
+  }
+  lec.ts = 0;
+  return sscanf(linea, "%f,%f,%f", &lec.t, &lec.h, &lec.p) == 3;
+}
+
+// Decide si la respuesta confirma que la lectura quedó registrada.
+// Apps Script contesta 302 hacia script.googleusercontent.com cuando doPost
+// terminó y devolvió una respuesta. Un 302 a otro sitio es la pantalla de
+// login (el despliegue no es público) y un 200 es una página de error.
+// Otros servidores confirman con cualquier 2xx.
+bool respuestaConfirmada(const String& url, int codigo, const String& destino) {
+  if (url.startsWith("https://script.google.com/")) {
+    return codigo == 302 && destino.startsWith("https://script.googleusercontent.com/");
+  }
+  return codigo >= 200 && codigo < 300;
+}
+
+// Envía UNA lectura y devuelve true solo si quedó confirmada; si no, deja la
+// causa en 'motivo' (código HTTP negativo = error de transporte; p. ej. -1
+// sin conexión, -11 timeout).
+// IMPORTANTE: NO hay que seguir la redirección de Apps Script (añade un
+// segundo salto TLS a otro host que en redes débiles se cuelga); basta con
+// mirar a dónde apunta.
+bool enviarLecturaHttp(const Lectura& lec, String& motivo) {
+  motivo = "sin conexion";
+  if (WiFi.status() != WL_CONNECTED) return false;
+  motivo = "URL invalida";
   String url = obtenerSheetsUrl();
-  if (url.length() < 15) return -1;
+  if (url.length() < 15) return false;
   HTTPClient http;
-  if (!http.begin(url)) return -1;
+  if (!http.begin(url)) return false;
   http.addHeader("Content-Type", "application/x-www-form-urlencoded");
   http.setTimeout(8000);
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.setReuse(false);          // 🔒 Protección contra fugas de sockets a largo plazo
-  String postData = "temp=" + String(t, 1) + "&hum=" + String(h, 1) + "&pres=" + String(p, 1);
+  String postData = "temp=" + String(lec.t, 1) + "&hum=" + String(lec.h, 1) + "&pres=" + String(lec.p, 1);
+  if (lec.ts > 0) postData += "&ts=" + String((unsigned long)lec.ts);
   int codigo = http.POST(postData);
+  String destino = http.getLocation();
   http.end();
-  return codigo;
+
+  if (respuestaConfirmada(url, codigo, destino)) return true;
+  motivo = "HTTP " + String(codigo);
+  if (codigo == 302) motivo += ", redirige a otro sitio: revisar acceso publico del script";
+  else if (codigo == 200) motivo += ", pagina de error del script";
+  return false;
 }
 
 // Reenvía un lote de lecturas pendientes de la cola offline (hasta maxLote por ciclo).
@@ -468,18 +509,18 @@ void drenarLotePendientes(int maxLote = 5) {
     strncpy(linea, ptr, len);
     linea[len] = 0;
 
-    float t, h, p;
+    Lectura lec;
     bool lineaOk = false;
-    if (sscanf(linea, "%f,%f,%f", &t, &h, &p) == 3) {
+    if (parsearLineaCola(linea, lec)) {
       estadoSheetsWeb = "Enviando...";
       ledSensor.encender();
-      int codigo = enviarLecturaHttp(t, h, p);
+      String motivo;
+      lineaOk = enviarLecturaHttp(lec, motivo);
       ledSensor.apagar();
-      lineaOk = (codigo >= 200 && codigo < 400);
       if (!lineaOk) {
         estadoSheetsWeb = "Error envío";
         ledError.parpadear(200);
-        registrarEvento("Cola: envio bloqueado (HTTP " + String(codigo) + ")");
+        registrarEvento("Cola: envio bloqueado (" + motivo + ")");
         errorDetectado = true;
         break; // Detener el lote; ptr se queda en esta lectura para reintentar luego
       }
@@ -535,11 +576,10 @@ void tareaEnvio(void* param) {
     if (colaEnvio && xQueueReceive(colaEnvio, &lec, pdMS_TO_TICKS(1000)) == pdTRUE) {
       estadoSheetsWeb = "Enviando...";
       ledSensor.encender();
-      int codigo = 0;
+      String motivo;
       bool ok = false;
       for (int intento = 0; intento < 3 && !ok; intento++) {
-        codigo = enviarLecturaHttp(lec.t, lec.h, lec.p);
-        ok = (codigo >= 200 && codigo < 400);
+        ok = enviarLecturaHttp(lec, motivo);
         if (!ok) vTaskDelay(pdMS_TO_TICKS(3000));
       }
       ledSensor.apagar();
@@ -552,12 +592,12 @@ void tareaEnvio(void* param) {
         estadoSheetsWeb = "OK";
       } else {
         if (!envioFallando) {
-          registrarEvento("Sheets: fallo de envio (HTTP " + String(codigo) + ")");
+          registrarEvento("Sheets: fallo de envio (" + motivo + ")");
           envioFallando = true;
         }
         estadoSheetsWeb = "Error envío";
         ledError.parpadear(200);
-        encolarLectura(lec.t, lec.h, lec.p); // conservar la lectura
+        encolarLectura(lec); // conservar la lectura
       }
       continue;
     }
@@ -571,38 +611,75 @@ void tareaEnvio(void* param) {
 }
 
 // Encola una lectura para que la tarea de envío la publique.
-void encolarParaEnvio(float t, float h, float p) {
+void encolarParaEnvio(const Lectura& lec) {
   if (!sendToSheetsEnabled) return;
-  Lectura lec = { t, h, p };
   if (!colaEnvio || xQueueSend(colaEnvio, &lec, 0) != pdTRUE) {
-    encolarLectura(t, h, p); // cola en RAM llena: respaldo en LittleFS
+    encolarLectura(lec); // cola en RAM llena: respaldo en LittleFS
   }
 }
 
 void reintentarEnvioAhora() {
-  encolarParaEnvio(lastTemp, lastHum, lastPres);
+  if (!lecturaValida) return; // aún no hay nada que enviar
+  encolarParaEnvio({ lastTs, lastTemp, lastHum, lastPres });
   estadoSheetsWeb = "Reintentando...";
+}
+
+// --- ACCESO A LOS SENSORES ---
+// Cada sensor se reinicializa cuando falla, para que se recupere solo si
+// estaba ausente al arrancar o si se reconecta después.
+bool iniciarBmp() {
+  for (uint8_t dir = 0x76; dir <= 0x77; dir++) {
+    if (bmp.begin(dir)) {
+      bmpDireccion = dir;
+      return true;
+    }
+  }
+  return false;
+}
+
+// La librería del BMP280 no informa de los errores de I2C, así que antes de
+// leer se comprueba que responda y siga en modo normal (tras un corte de
+// alimentación vuelve en modo reposo y sin configurar).
+bool bmpOperativo() {
+  Wire.beginTransmission(bmpDireccion);
+  Wire.write(0xF4); // registro ctrl_meas; los bits 0-1 son el modo
+  if (Wire.endTransmission() != 0) return false;
+  if (Wire.requestFrom(bmpDireccion, (uint8_t)1) != 1) return false;
+  return (Wire.read() & 0x03) == 0x03;
+}
+
+bool leerAht(float& t, float& h) {
+  if (!ahtListo) ahtListo = aht.iniciar();
+  if (ahtListo) ahtListo = aht.leer(t, h);
+  return ahtListo;
+}
+
+bool leerBmp(float& p) {
+  if (!bmpListo || !bmpOperativo()) bmpListo = iniciarBmp();
+  if (!bmpListo) return false;
+  p = bmp.readPressure() / 100.0F;
+  bmpListo = bmpOperativo(); // si se perdió durante la lectura, p no es fiable
+  return bmpListo;
 }
 
 // --- LECTURA DE SENSORES (validación corregida para altitud) ---
 void leerSensor() {
   static bool sensorEnError = false;
   for (int intento = 0; intento < 3; intento++) {
-    sensors_event_t humidity_event, temp_event;
-    aht.getEvent(&humidity_event, &temp_event); 
-    float p = bmp.readPressure() / 100.0F;
+    float t, h, p;
 
-    if (!isnan(p) && p >= 600 && p <= 1100 &&
-        !isnan(temp_event.temperature) && temp_event.temperature >= -20 && temp_event.temperature <= 60 &&
-        !isnan(humidity_event.relative_humidity) && humidity_event.relative_humidity >= 0 && humidity_event.relative_humidity <= 100) {
+    if (leerAht(t, h) && leerBmp(p) &&
+        p >= 600 && p <= 1100 &&
+        t >= -20 && t <= 60 &&
+        h >= 0 && h <= 100) {
       
-      temperature = temp_event.temperature;
-      humidity = humidity_event.relative_humidity;
+      temperature = t;
+      humidity = h;
       pressure = p;
       
       heatIndex = calcularHeatIndex(temperature, humidity);
       dewPoint = calcularDewPoint(temperature, humidity);
-      altitude = bmp.readAltitude(1013.25);
+      altitude = 44330.0f * (1.0f - powf(pressure / 1013.25f, 0.1903f));
 
       verificarCambioDeDia();
       actualizarHistorial(temperature, humidity);
@@ -620,10 +697,11 @@ void leerSensor() {
       lastTemp = temperature;
       lastHum = humidity;
       lastPres = pressure;
+      lastTs = tiempoSincronizado() ? time(nullptr) : 0;
       lecturaValida = true;
 
       // La tarea de envío publica la lectura (el bucle no hace red)
-      encolarParaEnvio(temperature, humidity, pressure);
+      encolarParaEnvio({ lastTs, temperature, humidity, pressure });
       return;
     }
     
@@ -676,8 +754,10 @@ void setup() {
   Serial.begin(115200);
   registrarEvento("Arranque - firmware " + String(firmwareVersion) + " (" + String(firmwareBuildDate) + ")");
   Wire.begin(21, 22); 
-  if (!aht.begin()) Serial.println("Fallo AHT20");
-  if (!bmp.begin(0x76) && !bmp.begin(0x77)) Serial.println("Fallo BMP280");
+  ahtListo = aht.iniciar();
+  if (!ahtListo) Serial.println("Fallo AHT20");
+  bmpListo = iniciarBmp();
+  if (!bmpListo) Serial.println("Fallo BMP280");
   
   for(int d=0; d<4; d++) {
     for(int i=0; i<24; i++) { 

@@ -226,12 +226,35 @@ El ESP32 realiza una peticion `POST` con contenido
 son:
 
 ```text
-temp=25.4&hum=58.2&pres=1013.6
+temp=25.4&hum=58.2&pres=1013.6&ts=1767000000
 ```
+
+`ts` es la hora de la medicion en segundos desde 1970 (UTC). Permite que las
+lecturas reenviadas desde la cola offline conserven su hora real. No se envia si
+la lectura se tomo antes de sincronizar la hora por NTP.
+
+Ejemplo de Apps Script (guarda fecha, temperatura, humedad y presion en la
+primera hoja):
+
+```javascript
+function doPost(e) {
+  var p = e.parameter;
+  var fecha = p.ts ? new Date(Number(p.ts) * 1000) : new Date();
+  SpreadsheetApp.getActiveSpreadsheet().getSheets()[0]
+    .appendRow([fecha, Number(p.temp), Number(p.hum), Number(p.pres)]);
+  return ContentService.createTextOutput("OK");
+}
+```
+
+**Importante:** `doPost` debe terminar con `return ContentService...`. El
+firmware solo da por buena una lectura cuando Google confirma que el script
+termino y devolvio una respuesta. Si no devuelve nada, la lectura se considera
+fallida y se reenvia, lo que duplicaria filas. Tras modificar el script, publica
+una version nueva del despliegue existente para conservar la URL.
 
 El Apps Script debe estar desplegado como aplicacion web con acceso
 "Any user" (cualquier usuario), porque el ESP32 no envia credenciales de Google.
-La aplicacion sigue hasta seis intentos cuando un envio falla; despues marca el
+La aplicacion hace hasta tres intentos cuando un envio falla; despues marca el
 estado como error y permite reintentarlo desde el panel.
 
 La URL del Apps Script se guarda en NVS y se puede cambiar desde el panel
@@ -286,6 +309,7 @@ firmware como **Ultima actualizacion**.
 
 ```text
 include/
+  Aht20.h           Driver del sensor AHT20 con esperas acotadas
   StatusLed.h       Control no bloqueante de los LEDs
   WebHandler.h      Declaraciones del servidor web
   WebPage.h         Interfaz HTML embebida en el firmware
