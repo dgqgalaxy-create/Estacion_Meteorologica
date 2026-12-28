@@ -307,15 +307,18 @@ protegela con verificacion en dos pasos.
 #### Publicar una version
 
 1. Cambia `FIRMWARE_VERSION` en `platformio.ini` y sube el cambio a `master`.
-2. Crea y sube el tag con el mismo numero:
+2. En GitHub, abre **Actions > Publicar release > Run workflow**, deja la rama
+   `master` y confirma. Compila esa version, crea el tag y publica la release.
 
-   ```bash
-   git tag v1.5.1
-   ```
+Si usas Git en tu equipo, subir el tag hace lo mismo:
 
-   ```bash
-   git push origin v1.5.1
-   ```
+```bash
+git tag v1.5.2
+```
+
+```bash
+git push origin v1.5.2
+```
 
 El workflow `release.yml` compila con la version del tag y publica
 `.pio/build/esp32dev/firmware.bin`: solo la aplicacion, que es lo que necesita la

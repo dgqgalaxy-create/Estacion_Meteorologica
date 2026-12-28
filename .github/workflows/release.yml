@@ -1,5 +1,7 @@
-# Al subir un tag vX.Y.Z compila esa version y publica la release con el
-# firmware.bin que instalan las estaciones.
+# Publica la release con el firmware.bin que instalan las estaciones. Se lanza:
+#  - al subir un tag vX.Y.Z, que decide la version; o
+#  - a mano desde Actions > Publicar release > Run workflow, sobre master: toma
+#    la version de platformio.ini y crea el tag.
 #
 # No usa secrets: el binario es publico, asi que se compila con
 # config.example.h (valores vacios) y cada equipo conserva en NVS los suyos.
@@ -8,6 +10,7 @@ name: Publicar release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -19,11 +22,24 @@ jobs:
   publicar:
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Decidir la version
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            [ "$GITHUB_REF" = "refs/heads/master" ] || { echo "::error::Lanza el workflow desde master"; exit 1; }
+            TAG="v$(sed -nE 's/^ *-D FIRMWARE_VERSION=\\"([^"\\]*)\\".*/\1/p' platformio.ini)"
+            if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+              echo "::error::El tag $TAG ya existe. Sube FIRMWARE_VERSION en platformio.ini"; exit 1
+            fi
+          else
+            TAG=$GITHUB_REF_NAME
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Version a publicar: $TAG"
 
       - name: Validar el tag
         run: |
@@ -54,4 +70,4 @@ jobs:
         run: scripts/verificar_binario.sh .pio/build/esp32dev/firmware.bin "$FIRMWARE_VERSION"
 
       - name: Publicar
-        run: gh release create "$TAG" --verify-tag --generate-notes --latest --title "$TAG" .pio/build/esp32dev/firmware.bin
+        run: gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes --latest --title "$TAG" .pio/build/esp32dev/firmware.bin
