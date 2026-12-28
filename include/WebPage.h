@@ -388,6 +388,10 @@ const char index_html[] PROGMEM = R"rawliteral(
                 <span class="status-dot dot-ok"></span>
                 <span>Ultima actualizacion: <strong id="firmwareDate">%FIRMWARE_DATE%</strong></span>
             </div>
+            <div class="status-indicator">
+                <span class="status-dot dot-ok"></span>
+                <span>Auto-actualizacion: <strong id="otaStatus">%AUTO_ESTADO%</strong></span>
+            </div>
         </div>
 
         <!-- Alertas Configurables -->
@@ -448,6 +452,12 @@ const char index_html[] PROGMEM = R"rawliteral(
                         <input type="checkbox" name="eco" value="1" %ECO_CHECK% onchange="this.form.submit()"> <span id="ecoEstadoTexto">%ECO_ESTADO%</span>
                     </label>
                 </form>
+                <form action="/autoupdate" method="POST" style="display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.05); padding: 5px 15px; border-radius: 30px; margin:0;">
+                    <label style="font-size:0.9rem; font-weight:600; display:flex; align-items:center; gap:6px; cursor:pointer;" title="Instala sola las versiones nuevas publicadas en GitHub">
+                        <input type="checkbox" name="activa" value="1" %AUTO_CHECK% onchange="this.form.submit()"> Auto-actualizar
+                    </label>
+                </form>
+                <form action="/checkupdate" method="POST" style="margin:0;"><button type="submit" class="btn btn-primary"><i class='bx bx-cloud-download'></i> Buscar Actualizacion</button></form>
                 <form action="/resetwifi" method="POST" style="margin:0;" onsubmit="return confirm('¿Borrar credenciales WiFi?')"><button type="submit" class="btn btn-danger"><i class='bx bx-wifi-off'></i> Reset WiFi</button></form>
             </div>
 
@@ -598,6 +608,10 @@ const char index_html[] PROGMEM = R"rawliteral(
                 document.getElementById('estadoBadge').textContent = d.estado;
                 document.getElementById('firmwareVersion').textContent = d.version;
                 document.getElementById('firmwareDate').textContent = d.actualizado;
+                document.getElementById('otaStatus').textContent = d.ota
+                    + (d.otaPct >= 0 ? ' ' + d.otaPct + '%' : '')
+                    + (d.otaVer ? ' (publicada ' + d.otaVer + ')' : '')
+                    + (d.otaAuto ? '' : ' - pausada');
                 if (d.cpu) {
                     document.getElementById('cpuStatus').textContent = d.cpu + ' MHz (' + (d.eco ? 'Eco (80 MHz)' : 'Estándar (160 MHz)') + ')';
                 }

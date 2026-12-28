@@ -1,8 +1,10 @@
-# Comprueba que el firmware compila. No publica ni instala nada.
+# Comprueba que el firmware compila y prueba la logica de actualizacion.
+# No publica ni instala nada.
 name: Compilar firmware
 
 on:
   push:
+    branches: ["**"]
   pull_request:
 
 permissions:
@@ -16,12 +18,29 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install platformio
-      - name: Crear un config.h de prueba
+      - run: pip install platformio cryptography
+      - name: Compilar con el config.h de ejemplo
         run: |
-          cat > include/config.h <<'EOF'
-          #define GOOGLE_SCRIPT_URL "https://script.google.com/macros/s/PRUEBA/exec"
-          #define WEB_USERNAME "admin"
-          #define WEB_PASSWORD "solo-para-compilar"
-          EOF
-      - run: pio run
+          cp include/config.example.h include/config.h
+          pio run
+      # Mismo camino que la release, con una version inventada
+      - name: Compilar con la version sustituida y verificar el binario
+        env:
+          FIRMWARE_VERSION: 9.8.7
+        run: |
+          pio run
+          scripts/verificar_binario.sh .pio/build/esp32dev/firmware.bin 9.8.7
+      - name: Probar la logica de actualizacion
+        run: |
+          g++ -std=c++17 -Wall -Iinclude -I.pio/libdeps/esp32dev/ArduinoJson/src \
+            test/ota_logica_test.cpp -o /tmp/ota_logica_test
+          /tmp/ota_logica_test
+      - name: Comprobar que los certificados del firmware validan a GitHub
+        run: |
+          P=~/.platformio/packages
+          B=$P/toolchain-xtensa-esp32/bin/xtensa-esp32-elf
+          cd "$(mktemp -d)"
+          "$B-ar" x "$P/framework-arduinoespressif32/tools/sdk/esp32/lib/libmbedtls.a" x509_crt_bundle.S.obj
+          "$B-objcopy" -O binary --only-section=.rodata.embedded x509_crt_bundle.S.obj raices.bin
+          python "$GITHUB_WORKSPACE/scripts/check_ca.py" raices.bin api.github.com github.com \
+            objects.githubusercontent.com release-assets.githubusercontent.com

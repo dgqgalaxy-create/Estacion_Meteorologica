@@ -43,9 +43,10 @@ Apps Script.
 - Intervalo de lectura/envio configurable entre 5 y 86400 segundos (hasta 24 horas).
 - Envio con reintentos a Google Sheets.
 - URL de Google Sheets configurable desde el panel y persistida en NVS.
-- Actualizacion de firmware manual por WiFi (ArduinoOTA con contrasena,
-  nombre `estacion-clima`) o por cable USB. No hay auto-actualizacion desde
-  GitHub.
+- Auto-actualizacion desde GitHub Releases, verificada con SHA-256 y con vuelta
+  automatica a la version anterior si la nueva no arranca bien. Se puede pausar.
+- Actualizacion manual por WiFi (ArduinoOTA con contrasena, nombre
+  `estacion-clima`) o por cable USB.
 - Panel web y actualizacion OTA protegidos con usuario y contrasena.
 - Zona horaria configurable desde el panel (persistida en NVS).
 - Persistencia en NVS del intervalo de envio, de los umbrales de alerta, de la
@@ -105,31 +106,29 @@ de error parpadea. Al recuperar una lectura correcta, el LED de error se apaga.
    cd Estacion_Meteorologica
    ```
 
-2. Crea `include/config.h`. En VS Code: clic derecho sobre la carpeta
-   `include` > `New File` y escribele `config.h` como nombre; en terminal:
-   `touch include/config.h`. Este archivo esta excluido de Git porque contiene
-   la URL privada del Google Apps Script y las credenciales de acceso:
+2. Copia `include/config.example.h` como `include/config.h` y pon tus valores.
+   Este archivo esta excluido de Git; la plantilla no, asi que no escribas nada
+   privado en ella.
+
+   ```bash
+   cp include/config.example.h include/config.h
+   ```
 
    ```cpp
-   #ifndef CONFIG_H
-   #define CONFIG_H
-
    // URL del despliegue de Google Apps Script (sustituye TU_ID por tu ID real).
    #define GOOGLE_SCRIPT_URL "https://script.google.com/macros/s/TU_ID/exec"
 
-   // Credenciales del panel web y de la actualizacion OTA.
+   // Credenciales del panel web y de la OTA local.
    // Elige una contrasena propia: quien la conozca puede cambiar el firmware.
-   // de platformio.ini.
    #define WEB_USERNAME "admin"
    #define WEB_PASSWORD "CAMBIA_ESTA_CLAVE"
-
-   #endif
    ```
 
-   Sustituye `TU_ID` por la URL de tu despliegue de Google Apps Script y cambia
-   las credenciales si lo deseas. Si no vas a usar Google Sheets, conserva una
-   URL valida o desactiva el envio desde el panel web despues de iniciar el
-   dispositivo.
+   Al arrancar, el equipo guarda estos valores en su memoria (NVS). Las releases
+   publicas llevan los campos vacios, y un campo vacio conserva lo guardado.
+   La URL de `config.h` solo se usa si el equipo no tiene ninguna; despues se
+   cambia desde el panel. Si un equipo no tiene contrasena guardada, genera una
+   aleatoria y la muestra en el monitor serie.
 
 3. Compila el proyecto. PlatformIO descargara automaticamente las
    dependencias declaradas en `platformio.ini`:
@@ -228,6 +227,8 @@ curl -u admin:TU_CLAVE -d segundos=30 http://estacion-clima.local/setinterval
 | `POST /setalerts` (`...`) | Guarda umbrales de alerta (`on`, `tmax`, `tmin`, `hmax`, `hmin`) |
 | `POST /seteco` (`eco=1`) | Activa o desactiva el Modo Eco (80 MHz frente a 160 MHz) |
 | `POST /retry` | Reenvia ya las lecturas pendientes de la cola |
+| `POST /autoupdate` (`activa=1`) | Activa la auto-actualizacion; sin `activa=1`, la pausa |
+| `POST /checkupdate` | Busca una version nueva ahora (minimo 5 minutos entre busquedas) |
 | `POST /resetwifi` | Borra la configuracion WiFi y reinicia |
 
 ## Google Sheets
@@ -281,8 +282,87 @@ la pagina de diagnostico.
 
 ## Actualizacion del firmware
 
-Las actualizaciones son siempre manuales; el firmware no consulta ni descarga
-nada de Internet. Hay dos formas:
+### Automatica desde GitHub
+
+Dos minutos despues de conectar al WiFi y luego cada 6 horas, el equipo consulta
+la ultima release de este repositorio. Solo instala una version estrictamente
+mayor que la suya, y sigue midiendo y atendiendo el panel mientras tanto. Los
+envios a Google Sheets se pausan durante la descarga; las lecturas esperan en la
+cola.
+
+- La conexion HTTPS se valida con los certificados raiz incluidos en el firmware.
+- Se comprueban tamano y SHA-256 antes de activar la particion. Ante cualquier
+  fallo sigue la version actual y se reintenta en el siguiente ciclo.
+- La version nueva queda a prueba hasta que funciona 60 segundos con WiFi. Si se
+  reinicia antes, o no lo consigue en 10 minutos, vuelve la anterior. Tras dos
+  fallos, esa version ya no se reinstala sola (el boton del panel si lo permite).
+  Esta prueba tambien se aplica a las cargas por ArduinoOTA.
+- Se pausa con **Auto-actualizar** en el panel. Para excluirla del firmware, usa
+  `-D AUTO_UPDATE_GITHUB=0` en `platformio.ini`.
+
+Limitacion: el core no comprueba la fecha de caducidad de los certificados. Y
+quien controle la cuenta de GitHub puede publicar firmware para el equipo:
+protegela con verificacion en dos pasos.
+
+#### Publicar una version
+
+1. Cambia `FIRMWARE_VERSION` en `platformio.ini` y sube el cambio a `master`.
+2. Crea y sube el tag con el mismo numero:
+
+   ```bash
+   git tag v1.5.1
+   ```
+
+   ```bash
+   git push origin v1.5.1
+   ```
+
+El workflow `release.yml` compila con la version del tag y publica
+`.pio/build/esp32dev/firmware.bin`: solo la aplicacion, que es lo que necesita la
+OTA (`bootloader.bin` y `partitions.bin` no se publican). Rechaza tags que no
+superen la ultima release. No necesita secrets.
+
+#### Probar sin riesgo
+
+Con una release ya publicada (por ejemplo v1.5.0), carga por USB el mismo codigo
+haciendose pasar por una version anterior:
+
+```bash
+FIRMWARE_VERSION=1.4.9 pio run -e usb -t upload
+```
+
+En el monitor serie debe verse, en unos dos minutos:
+
+```text
+[AutoOTA] buscando actualizacion
+[AutoOTA] Instalada 1.4.9, publicada v1.5.0
+[AutoOTA] descargando v1.5.0
+[AutoOTA] Descargando v1.5.0: 10% (...)
+[AutoOTA] v1.5.0 verificada e instalada, reiniciando
+[AutoOTA] version 1.5.0 a prueba
+[AutoOTA] version 1.5.0 confirmada
+```
+
+Para probar la vuelta atras, desconecta la alimentacion antes de "confirmada": al
+encender debe aparecer `v1.5.0 no arranco bien; recuperada la version 1.4.9`.
+
+#### Recuperar por USB
+
+Conecta el cable y carga una version que funcione; conserva WiFi, credenciales y
+ajustes:
+
+```bash
+pio run -e usb -t upload
+```
+
+Si ni asi arranca, borra toda la memoria y vuelve a cargar con tu `config.h`.
+Esto elimina WiFi, credenciales, ajustes y lecturas pendientes:
+
+```bash
+pio run -e usb -t erase
+```
+
+Si no entra en modo de carga, manten pulsado BOOT mientras empieza.
 
 ### Por WiFi (ArduinoOTA)
 
@@ -330,19 +410,27 @@ firmware como **Ultima actualizacion**.
 
 ```text
 include/
+  config.example.h  Plantilla de config.h, con valores vacios
   Aht20.h           Driver del sensor AHT20 con esperas acotadas
+  FirmwareUpdater.h Auto-actualizacion desde GitHub Releases
+  OtaLogica.h       Versiones, respuesta de GitHub y descarga (probable en PC)
   StatusLed.h       Control no bloqueante de los LEDs
   WebHandler.h      Declaraciones del servidor web
   WebPage.h         Interfaz HTML embebida en el firmware
   config.h          Configuracion local, no versionada
 src/
   main.cpp          Sensores, WiFi, NTP, OTA y ciclo principal
+  FirmwareUpdater.cpp  Consulta, instalacion, confirmacion y vuelta atras
   WebHandler.cpp    Rutas HTTP y respuestas JSON
 scripts/
   ota_auth.py       Pasa a la carga OTA la contrasena de config.h
+  version.py        Sustituye la version por la variable FIRMWARE_VERSION
+  verificar_binario.sh  Comprueba el binario antes de publicarlo
+  check_ca.py       Comprueba los certificados raiz contra GitHub
 platformio.ini      Placa, framework y dependencias
 .github/workflows/
   build.yml         Comprueba en GitHub que el firmware compila
+  release.yml       Publica la release al subir un tag vX.Y.Z
 ```
 
 ## Funcionamiento interno

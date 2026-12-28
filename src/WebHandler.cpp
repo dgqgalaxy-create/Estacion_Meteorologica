@@ -5,7 +5,7 @@
 #include <esp_system.h>
 #include <math.h>
 #include "WebPage.h"
-#include "config.h"
+#include "FirmwareUpdater.h"
 
 extern WebServer server;
 extern float temperature;
@@ -60,9 +60,12 @@ extern void guardarModoEco(bool);
 String htmlTemplate;
 
 // --- AUTENTICACION BASICA DEL PANEL ---
-// Credenciales en include/config.h (WEB_USERNAME / WEB_PASSWORD).
+// Las carga main.cpp desde NVS (ver cargarCredenciales()).
+extern String webUsuario;
+extern String webClave;
+
 bool requiereAuth() {
-    if (server.authenticate(WEB_USERNAME, WEB_PASSWORD)) return true;
+    if (server.authenticate(webUsuario.c_str(), webClave.c_str())) return true;
     server.requestAuthentication(BASIC_AUTH, "estacion-clima", "Acceso denegado");
     return false;
 }
@@ -134,6 +137,8 @@ void handleRoot() {
     html.replace("%SHEETS_URL%", obtenerSheetsUrl());
     html.replace("%ECO_CHECK%", modoEco ? "checked" : "");
     html.replace("%ECO_ESTADO%", modoEco ? "Eco (80 MHz)" : "Estándar (160 MHz)");
+    html.replace("%AUTO_CHECK%", Actualizador::habilitada() ? "checked" : "");
+    html.replace("%AUTO_ESTADO%", Actualizador::estado());
     html.replace("%CPU_FREQ%", String(ESP.getCpuFreqMHz()));
     
     server.send(200, "text/html", html);
@@ -244,7 +249,7 @@ void handleCurrentJson() {
     if (!requiereAuth()) return;
 
   String json;
-  json.reserve(600);
+  json.reserve(700);
   json = "{";
   json += "\"temp\":" + String(temperature, 1) + ",";
   json += "\"hum\":" + String(humidity, 1) + ",";
@@ -275,6 +280,10 @@ void handleCurrentJson() {
   json += ",\"gmt\":" + String(gmtOffset_sec / 3600.0, 1);
   json += ",\"eco\":" + String(modoEco ? "true" : "false");
   json += ",\"cpu\":" + String(ESP.getCpuFreqMHz());
+  json += ",\"ota\":\"" + String(Actualizador::estado()) + "\"";
+  json += ",\"otaPct\":" + String(Actualizador::descargando() ? Actualizador::progreso() : -1);
+  json += ",\"otaVer\":\"" + Actualizador::versionRemota() + "\"";
+  json += ",\"otaAuto\":" + String(Actualizador::habilitada() ? "true" : "false");
   json += "}";
   server.send(200, "application/json", json);
 }
@@ -283,6 +292,20 @@ void handleRetry() {
     if (!autorizarAccion()) return;
     extern void reintentarEnvioAhora();
     reintentarEnvioAhora();
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+void handleAutoUpdate() {
+    if (!autorizarAccion()) return;
+    Actualizador::habilitar(server.arg("activa") == "1");
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+void handleCheckUpdate() {
+    if (!autorizarAccion()) return;
+    Actualizador::buscarAhora();
     server.sendHeader("Location", "/");
     server.send(303);
 }
@@ -363,6 +386,8 @@ void setupWeb() {
     server.on("/api/current", handleCurrentJson);
     server.on("/api/diag", handleDiagJson);
     server.on("/retry", HTTP_POST, handleRetry);
+    server.on("/autoupdate", HTTP_POST, handleAutoUpdate);
+    server.on("/checkupdate", HTTP_POST, handleCheckUpdate);
     server.on("/resetwifi", HTTP_POST, handleResetWifi);
     server.onNotFound(handleNotFound);
     static const char* cabeceras[] = { "Origin" };

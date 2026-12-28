@@ -1,0 +1,57 @@
+# Al subir un tag vX.Y.Z compila esa version y publica la release con el
+# firmware.bin que instalan las estaciones.
+#
+# No usa secrets: el binario es publico, asi que se compila con
+# config.example.h (valores vacios) y cada equipo conserva en NVS los suyos.
+name: Publicar release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validar el tag
+        run: |
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]]; then
+            echo "::error::El tag $TAG no tiene formato vX.Y.Z"; exit 1
+          fi
+          ULTIMA=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName \
+            --jq '.[].tagName' | sort -V | tail -n 1)
+          if [ -n "$ULTIMA" ] && { [ "$TAG" = "$ULTIMA" ] || [ "$(printf '%s\n%s\n' "$TAG" "$ULTIMA" | sort -V | tail -n 1)" != "$TAG" ]; }; then
+            echo "::error::$TAG no es mayor que la ultima release ($ULTIMA)"; exit 1
+          fi
+          echo "FIRMWARE_VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          if ! grep -qF "FIRMWARE_VERSION=\\\"${TAG#v}\\\"" platformio.ini; then
+            echo "::warning::platformio.ini declara otra version. La release usa ${TAG#v}; actualizala tambien ahi."
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compilar
+        run: |
+          pip install platformio
+          cp include/config.example.h include/config.h
+          pio run -e esp32dev
+
+      - name: Verificar el binario
+        run: scripts/verificar_binario.sh .pio/build/esp32dev/firmware.bin "$FIRMWARE_VERSION"
+
+      - name: Publicar
+        run: gh release create "$TAG" --verify-tag --generate-notes --latest --title "$TAG" .pio/build/esp32dev/firmware.bin

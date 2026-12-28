@@ -18,6 +18,7 @@
 
 #include "config.h"
 #include "Aht20.h"
+#include "FirmwareUpdater.h"
 #include "StatusLed.h" 
 #include "WebHandler.h" 
 
@@ -86,6 +87,7 @@ QueueHandle_t colaEnvio = NULL;
 // Un String no puede leerse mientras otra tarea lo modifica (corrompe el heap).
 SemaphoreHandle_t mutexDatos = NULL;   // log de eventos y URL de Sheets
 SemaphoreHandle_t mutexCola = NULL;    // archivo de la cola y colaPendiente
+SemaphoreHandle_t mutexTls = NULL;     // una sola conexión TLS a la vez (RAM)
 
 class Bloqueo {
   private:
@@ -316,6 +318,39 @@ String obtenerSheetsUrl() {
   return String(GOOGLE_SCRIPT_URL);
 }
 
+// --- CREDENCIALES DEL PANEL Y DE LA OTA LOCAL ---
+// Viven en NVS. Un config.h con valores (carga por cable u OTA local) los
+// guarda o actualiza; las releases públicas se compilan con valores vacíos y
+// por eso conservan los del equipo.
+String webUsuario;
+String webClave;
+
+String cargarCredencial(const char* clave, const char* compilada) {
+  String guardada = preferences.getString(clave, "");
+  if (strlen(compilada) == 0 || guardada == compilada) return guardada;
+  preferences.putString(clave, compilada);
+  return compilada;
+}
+
+void cargarCredenciales() {
+  preferences.begin("cred", false);
+  webUsuario = cargarCredencial("usuario", WEB_USERNAME);
+  if (webUsuario.length() == 0) webUsuario = "admin";
+  webClave = cargarCredencial("clave", WEB_PASSWORD);
+  if (webClave.length() == 0) {
+    // Equipo sin configurar con un binario público: nunca una clave conocida
+    char aleatoria[17];
+    snprintf(aleatoria, sizeof(aleatoria), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    webClave = aleatoria;
+    preferences.putString("clave", webClave);
+    preferences.putString("aleatoria", webClave);
+  }
+  bool generada = preferences.getString("aleatoria", "") == webClave;
+  preferences.end();
+  // Solo se muestra la generada, y solo por el puerto serie (acceso físico)
+  if (generada) Serial.printf("Panel web: usuario '%s', clave generada '%s'\n", webUsuario.c_str(), webClave.c_str());
+}
+
 // --- GESTIÓN DE ENERGÍA Y MODO ECO ---
 bool modoEco = false;
 
@@ -515,6 +550,22 @@ bool respuestaConfirmada(const String& url, int codigo, const String& destino) {
   return codigo >= 200 && codigo < 300;
 }
 
+void hacerPost(const String& url, const Lectura& lec, int& codigo, String& destino) {
+  HTTPClient http;
+  codigo = -1;
+  if (!http.begin(url)) return;
+  http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+  http.setTimeout(8000);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  http.setReuse(false);          // 🔒 Protección contra fugas de sockets a largo plazo
+  String postData = "temp=" + String(lec.t, 1) + "&hum=" + String(lec.h, 1) + "&pres=" + String(lec.p, 1);
+  time_t ts = resolverMarca(lec.ts);
+  if (ts > 0) postData += "&ts=" + String((unsigned long)ts);
+  codigo = http.POST(postData);
+  destino = http.getLocation();
+  http.end();
+}
+
 // Envía UNA lectura y devuelve true solo si quedó confirmada; si no, deja la
 // causa en 'motivo' (código HTTP negativo = error de transporte; p. ej. -1
 // sin conexión, -11 timeout).
@@ -527,18 +578,19 @@ bool enviarLecturaHttp(const Lectura& lec, String& motivo) {
   motivo = "URL invalida";
   String url = obtenerSheetsUrl();
   if (url.length() < 15) return false;
-  HTTPClient http;
-  if (!http.begin(url)) return false;
-  http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-  http.setTimeout(8000);
-  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-  http.setReuse(false);          // 🔒 Protección contra fugas de sockets a largo plazo
-  String postData = "temp=" + String(lec.t, 1) + "&hum=" + String(lec.h, 1) + "&pres=" + String(lec.p, 1);
-  time_t ts = resolverMarca(lec.ts);
-  if (ts > 0) postData += "&ts=" + String((unsigned long)ts);
-  int codigo = http.POST(postData);
-  String destino = http.getLocation();
-  http.end();
+
+  // Turno para usar TLS. Si empieza la descarga de un firmware no se espera: la
+  // lectura pasa a la cola offline.
+  while (xSemaphoreTake(mutexTls, pdMS_TO_TICKS(200)) != pdTRUE) {
+    if (Actualizador::descargando()) {
+      motivo = "actualizacion en curso";
+      return false;
+    }
+  }
+  int codigo;
+  String destino;
+  hacerPost(url, lec, codigo, destino);
+  xSemaphoreGive(mutexTls);
 
   if (respuestaConfirmada(url, codigo, destino)) return true;
   motivo = "HTTP " + String(codigo);
@@ -662,6 +714,10 @@ void tareaEnvio(void* param) {
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
+    if (Actualizador::descargando()) {   // las lecturas esperan en la cola
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
     if (WiFi.status() != WL_CONNECTED) {
       conectadoDesde = 0;
       vTaskDelay(pdMS_TO_TICKS(1000));
@@ -720,6 +776,12 @@ void encolarParaEnvio(const Lectura& lec) {
   if (!colaEnvio || xQueueSend(colaEnvio, &lec, 0) != pdTRUE) {
     encolarLectura(lec); // cola en RAM llena: respaldo en LittleFS
   }
+}
+
+// Pasa a LittleFS las lecturas que esperan en RAM, antes de un reinicio.
+void respaldarLecturasEnRam() {
+  Lectura lec;
+  while (colaEnvio && xQueueReceive(colaEnvio, &lec, 0) == pdTRUE) encolarLectura(lec);
 }
 
 // Toda lectura cuyo envío falla queda en la cola offline, así que reintentar es
@@ -843,8 +905,8 @@ void configModeCallback (WiFiManager *myWiFiManager) {
 }
 
 // Secuencia de LEDs durante la OTA: uno, otro, otro y los tres encendidos.
-// El loop está detenido mientras se recibe el firmware, así que se avanza desde
-// los avisos de progreso.
+// En la OTA local el loop está detenido y se avanza desde los avisos de
+// progreso; en la descarga desde GitHub se avanza desde el propio loop.
 void mostrarProgresoOTA() {
   int paso = (millis() / 200) % 4;
   digitalWrite(12, paso == 0 || paso == 3);
@@ -854,7 +916,7 @@ void mostrarProgresoOTA() {
 
 void configurarOTA() {
   ArduinoOTA.setHostname("estacion-clima");
-  ArduinoOTA.setPassword(WEB_PASSWORD);   // Contraseña definida en include/config.h
+  ArduinoOTA.setPassword(webClave.c_str());   // la misma del panel web
   ArduinoOTA.onStart([]() {
     esp_task_wdt_reset();
   });
@@ -880,8 +942,11 @@ void configurarOTA() {
 void setup() {
   mutexDatos = xSemaphoreCreateMutex();   // antes de cualquier registrarEvento()
   mutexCola = xSemaphoreCreateMutex();
+  mutexTls = xSemaphoreCreateMutex();
   Serial.begin(115200);
   registrarEvento("Arranque - firmware " + String(firmwareVersion) + " (" + String(firmwareBuildDate) + ")");
+  Actualizador::iniciar();
+  cargarCredenciales();
   Wire.begin(21, 22); 
   ahtListo = aht.iniciar();
   if (!ahtListo) Serial.println("Fallo AHT20");
@@ -906,6 +971,12 @@ void setup() {
   preferences.end();
   if (sheetsUrlActual.length() == 0) {
     sheetsUrlActual = GOOGLE_SCRIPT_URL;
+    if (sheetsUrlActual.length() > 0) {
+      // Guardarla: las releases públicas no traen la URL compilada
+      preferences.begin("sheets", false);
+      preferences.putString("url", sheetsUrlActual);
+      preferences.end();
+    }
   }
 
   cargarAlertas();
@@ -998,7 +1069,20 @@ void loop() {
   // También aquí, para que el historial cambie de día aunque fallen los sensores
   verificarCambioDeDia();
 
-  ledWifi.actualizar(); ledSensor.actualizar(); actualizarLedError();
+  // Auto-actualización: aquí solo se decide cuándo; la red va en su tarea
+  Actualizador::procesar();
+
+  static bool mostrabaDescarga = false;
+  if (Actualizador::descargando()) {
+    mostrabaDescarga = true;
+    mostrarProgresoOTA();
+  } else {
+    if (mostrabaDescarga) {
+      mostrabaDescarga = false;
+      ledSensor.apagar();
+    }
+    ledWifi.actualizar(); ledSensor.actualizar(); actualizarLedError();
+  }
 
   // Los envíos y el reenvío de la cola los hace la tarea 'envio';
   // aquí solo se toman lecturas al ritmo del intervalo configurado.
