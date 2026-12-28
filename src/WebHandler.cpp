@@ -28,9 +28,9 @@ extern String obtenerHora();
 extern float tempHistory[4][24];
 extern float humHistory[4][24];
 
-extern String estadoWifiWeb;
+extern const char* volatile estadoWifiWeb;
 extern String estadoSensorWeb;
-extern String estadoSheetsWeb;
+extern const char* volatile estadoSheetsWeb;
 extern const char* firmwareVersion;
 extern const char* firmwareBuildDate;
 
@@ -43,7 +43,7 @@ extern float alertaHumMax;
 extern float alertaHumMin;
 extern String alertaWeb;
 extern void guardarAlertas();
-extern int colaPendiente;
+extern volatile int colaPendiente;
 extern String obtenerFecha();
 extern String obtenerLogEventos();
 extern void guardarSheetsUrl(const String&);
@@ -63,6 +63,19 @@ String htmlTemplate;
 bool requiereAuth() {
     if (server.authenticate(WEB_USERNAME, WEB_PASSWORD)) return true;
     server.requestAuthentication(BASIC_AUTH, "estacion-clima", "Acceso denegado");
+    return false;
+}
+
+// --- ACCIONES QUE CAMBIAN ALGO ---
+// El navegador adjunta la contraseña guardada también cuando la petición la
+// provoca otra página web. Por eso las acciones solo admiten POST (un enlace o
+// una imagen no pueden dispararlas) y se rechazan si Origin es otro sitio.
+// Sin cabecera Origin (curl, scripts) basta con la contraseña.
+bool autorizarAccion() {
+    if (!requiereAuth()) return false;
+    String origen = server.header("Origin");
+    if (origen.length() == 0 || origen.equalsIgnoreCase("http://" + server.hostHeader())) return true;
+    server.send(403, "text/plain", "403: Peticion desde otro sitio");
     return false;
 }
 
@@ -105,9 +118,9 @@ void handleRoot() {
     html.replace("%FIRMWARE_VERSION%", firmwareVersion);
     html.replace("%FIRMWARE_DATE%", firmwareBuildDate);
 
-    html.replace("%ESTADO_WIFI%", estadoWifiWeb);
+    html.replace("%ESTADO_WIFI%", String(estadoWifiWeb));
     html.replace("%ESTADO_SENSOR%", estadoSensorWeb);
-    html.replace("%ESTADO_SHEETS%", estadoSheetsWeb);
+    html.replace("%ESTADO_SHEETS%", String(estadoSheetsWeb));
 
     html.replace("%TENDENCIA%", tendenciaEstadoWeb);
     html.replace("%ALERTA_CLASE%", alertaWeb == "Sin alertas" ? "dot-ok" : "dot-error");
@@ -126,14 +139,14 @@ void handleRoot() {
 }
 
 void handleToggle() {
-    if (!requiereAuth()) return;
+    if (!autorizarAccion()) return;
     sendToSheetsEnabled = !sendToSheetsEnabled;
     server.sendHeader("Location", "/");
     server.send(303);
 }
 
 void handleSetInterval() {
-    if (!requiereAuth()) return;
+    if (!autorizarAccion()) return;
     if (server.hasArg("segundos")) {
         long secs = server.arg("segundos").toInt();
         // Rango flexible: de 5 s a 24 h (86400 s). Unidad = segundos.
@@ -144,7 +157,7 @@ void handleSetInterval() {
 }
 
 void handleSetTimezone() {
-    if (!requiereAuth()) return;
+    if (!autorizarAccion()) return;
     if (server.hasArg("horas")) {
         float horas = server.arg("horas").toFloat();
         // Diferencia con UTC en horas; se guarda en segundos en NVS.
@@ -157,7 +170,7 @@ void handleSetTimezone() {
 }
 
 void handleSetSheetsUrl() {
-    if (!requiereAuth()) return;
+    if (!autorizarAccion()) return;
     if (server.hasArg("url")) {
         guardarSheetsUrl(server.arg("url"));
     }
@@ -166,7 +179,7 @@ void handleSetSheetsUrl() {
 }
 
 void handleSetAlerts() {
-    if (!requiereAuth()) return;
+    if (!autorizarAccion()) return;
     if (server.hasArg("on")) {
         alertasEnabled = (server.arg("on") == "1" || server.arg("on") == "true" || server.arg("on") == "on" || server.arg("on") == "checked");
     } else {
@@ -186,7 +199,7 @@ void handleSetAlerts() {
 }
 
 void handleSetEco() {
-    if (!requiereAuth()) return;
+    if (!autorizarAccion()) return;
     bool eco = false;
     if (server.hasArg("eco")) {
         String v = server.arg("eco");
@@ -244,9 +257,9 @@ void handleCurrentJson() {
   json += "\"hmin\":" + String(humMin, 1) + ",";
   json += "\"pmax\":" + String(presMax, 1) + ",";
   json += "\"pmin\":" + String(presMin, 1) + ",";
-  json += "\"wifi\":\"" + estadoWifiWeb + "\",";
+  json += "\"wifi\":\"" + String(estadoWifiWeb) + "\",";
   json += "\"sensor\":\"" + estadoSensorWeb + "\",";
-  json += "\"sheets\":\"" + estadoSheetsWeb + "\",";
+  json += "\"sheets\":\"" + String(estadoSheetsWeb) + "\",";
   json += "\"hora\":\"" + obtenerHora() + "\",";
   json += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
   json += "\"rssi\":" + String(WiFi.RSSI()) + ",";
@@ -266,7 +279,7 @@ void handleCurrentJson() {
 }
 
 void handleRetry() {
-    if (!requiereAuth()) return;
+    if (!autorizarAccion()) return;
     extern void reintentarEnvioAhora();
     reintentarEnvioAhora();
     server.sendHeader("Location", "/");
@@ -274,7 +287,7 @@ void handleRetry() {
 }
 
 void handleResetWifi() {
-    if (!requiereAuth()) return;
+    if (!autorizarAccion()) return;
     WiFiManager wm;
     server.send(200, "text/html", "<h1>Borrando WiFi...</h1>");
     delay(1000);
@@ -339,18 +352,20 @@ void handleNotFound() { server.send(404, "text/plain", "404: No encontrado"); }
 
 void setupWeb() {
     server.on("/", handleRoot);
-    server.on("/toggle", handleToggle);
-    server.on("/setinterval", handleSetInterval);
-    server.on("/settimezone", handleSetTimezone);
-    server.on("/setsheetsurl", handleSetSheetsUrl);
-    server.on("/setalerts", handleSetAlerts);
-    server.on("/seteco", handleSetEco);
+    server.on("/toggle", HTTP_POST, handleToggle);
+    server.on("/setinterval", HTTP_POST, handleSetInterval);
+    server.on("/settimezone", HTTP_POST, handleSetTimezone);
+    server.on("/setsheetsurl", HTTP_POST, handleSetSheetsUrl);
+    server.on("/setalerts", HTTP_POST, handleSetAlerts);
+    server.on("/seteco", HTTP_POST, handleSetEco);
     server.on("/data.json", handleDataJson);
     server.on("/api/current", handleCurrentJson);
     server.on("/api/diag", handleDiagJson);
-    server.on("/retry", handleRetry);
-    server.on("/resetwifi", handleResetWifi);
+    server.on("/retry", HTTP_POST, handleRetry);
+    server.on("/resetwifi", HTTP_POST, handleResetWifi);
     server.onNotFound(handleNotFound);
+    static const char* cabeceras[] = { "Origin" };
+    server.collectHeaders(cabeceras, 1);
     server.begin();
     Serial.println("Servidor Web Modular Iniciado");
 }

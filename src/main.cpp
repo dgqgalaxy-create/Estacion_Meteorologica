@@ -10,6 +10,7 @@
 #include <WiFiUdp.h>
 #include <ArduinoOTA.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 #include <LittleFS.h>
 #include "time.h" 
 #include <WiFiManager.h>
@@ -73,17 +74,34 @@ int currentDay = -1;
 // bucle. El loop solo encola lecturas; la tarea 'envio' (12 KB de pila) hace
 // las peticiones y el reenvío de la cola offline.
 struct Lectura {
-  time_t ts;   // época UTC de la medición; 0 si aún no había hora NTP
+  time_t ts;   // marca de tiempo de la medición (ver marcaTiempo())
   float t;
   float h;
   float p;
 };
 QueueHandle_t colaEnvio = NULL;
 
+// --- PROTECCIÓN DE DATOS ENTRE TAREAS ---
+// El loop, la tarea 'envio' y los eventos WiFi se ejecutan en tareas distintas.
+// Un String no puede leerse mientras otra tarea lo modifica (corrompe el heap).
+SemaphoreHandle_t mutexDatos = NULL;   // log de eventos y URL de Sheets
+SemaphoreHandle_t mutexCola = NULL;    // archivo de la cola y colaPendiente
+
+class Bloqueo {
+  private:
+    SemaphoreHandle_t mutex;
+  public:
+    explicit Bloqueo(SemaphoreHandle_t m) : mutex(m) { xSemaphoreTake(mutex, portMAX_DELAY); }
+    ~Bloqueo() { xSemaphoreGive(mutex); }
+    Bloqueo(const Bloqueo&) = delete;
+    Bloqueo& operator=(const Bloqueo&) = delete;
+};
+
 // --- VARIABLES DE ESTADO PARA LA WEB ---
-String estadoWifiWeb = "Desconectado";
+// Punteros a textos constantes: asignarlos es atómico y no necesita mutex.
+const char* volatile estadoWifiWeb = "Desconectado";
 String estadoSensorWeb = "OK";
-String estadoSheetsWeb = "OK";
+const char* volatile estadoSheetsWeb = "OK";
 
 // --- LOG DE EVENTOS EN RAM (últimos eventos para diagnóstico web) ---
 const int LOG_EVENTOS_MAX = 20;
@@ -175,6 +193,26 @@ void verificarCambioDeDia() {
   }
 }
 
+// Segundos desde el arranque (a diferencia de millis(), no se desborda).
+time_t segundosEncendido() {
+  return (time_t)(esp_timer_get_time() / 1000000LL);
+}
+
+// Marca de una medición: época UTC si hay hora válida; si no, los segundos
+// desde el arranque (siempre >= 1), que se convierten a época al enviar.
+const time_t EPOCA_MINIMA = 1000000000;
+
+time_t marcaTiempo() {
+  return tiempoSincronizado() ? time(nullptr) : segundosEncendido() + 1;
+}
+
+// Convierte una marca a época UTC; devuelve 0 si todavía no es posible.
+time_t resolverMarca(time_t marca) {
+  if (marca >= EPOCA_MINIMA) return marca;
+  if (marca <= 0 || !tiempoSincronizado()) return 0;
+  return time(nullptr) - (segundosEncendido() + 1 - marca);
+}
+
 String obtenerHora() {
   struct tm timeinfo;
   if (!leerHoraLocal(&timeinfo)) return "--:--:--";
@@ -194,6 +232,7 @@ String obtenerFecha() {
 void registrarEvento(const String& e) {
   String hora = obtenerHora();
   String linea = (hora == "--:--:--") ? e : hora + "  " + e;
+  Bloqueo b(mutexDatos);
   eventosLog[eventosIdx] = linea;
   eventosIdx = (eventosIdx + 1) % LOG_EVENTOS_MAX;
   if (eventosCount < LOG_EVENTOS_MAX) eventosCount++;
@@ -201,6 +240,7 @@ void registrarEvento(const String& e) {
 
 String obtenerLogEventos() {
   String out;
+  Bloqueo b(mutexDatos);
   for (int i = 0; i < eventosCount; i++) {
     int idx = (eventosIdx - eventosCount + i + LOG_EVENTOS_MAX) % LOG_EVENTOS_MAX;
     out += eventosLog[idx];
@@ -240,7 +280,10 @@ void guardarSheetsUrl(const String& url) {
     Serial.println("URL de Google Sheets invalida; se ignora");
     return;
   }
-  sheetsUrlActual = limpia;
+  {
+    Bloqueo b(mutexDatos);
+    sheetsUrlActual = limpia;
+  }
   preferences.begin("sheets", false);
   preferences.putString("url", limpia);
   preferences.end();
@@ -249,6 +292,7 @@ void guardarSheetsUrl(const String& url) {
 }
 
 String obtenerSheetsUrl() {
+  Bloqueo b(mutexDatos);
   if (sheetsUrlActual.length() > 0) return sheetsUrlActual;
   return String(GOOGLE_SCRIPT_URL);
 }
@@ -378,9 +422,13 @@ void evaluarAlertas() {
 // Si el WiFi está caído o el envío falla, las lecturas se guardan aquí y se
 // reenvían automáticamente cuando hay red y el envío está activado.
 #define COLA_ARCHIVO "/cola.csv"
+#define COLA_TEMPORAL "/cola.tmp"
 const int COLA_MAX = 200;
 bool fsListo = false;
-int colaPendiente = 0;
+volatile int colaPendiente = 0;
+// Primeras líneas de la cola que vienen de un arranque anterior: si no tienen
+// época, su marca relativa ya no puede convertirse a hora real.
+int colaHeredada = 0;
 
 int contarCola() {
   if (!fsListo) return 0;
@@ -400,6 +448,7 @@ bool inicializarFS() {
   fsListo = LittleFS.begin(true, "/littlefs", 8, "spiffs");
   if (fsListo) {
     colaPendiente = contarCola();
+    colaHeredada = colaPendiente;
     Serial.printf("LittleFS listo (%d lecturas pendientes)\n", colaPendiente);
   } else {
     Serial.println("Fallo al montar LittleFS");
@@ -407,9 +456,10 @@ bool inicializarFS() {
   return fsListo;
 }
 
-// Formato de cada línea: época,temp,hum,pres
+// Formato de cada línea: marca,temp,hum,pres
 void encolarLectura(const Lectura& lec) {
   if (!fsListo) return;
+  Bloqueo b(mutexCola);
   if (colaPendiente >= COLA_MAX) {
     registrarEvento("Cola: llena, se descarta lectura");
     return;
@@ -418,7 +468,7 @@ void encolarLectura(const Lectura& lec) {
   if (f) {
     f.printf("%lu,%.1f,%.1f,%.1f\n", (unsigned long)lec.ts, lec.t, lec.h, lec.p);
     f.close();
-    colaPendiente++;
+    colaPendiente = colaPendiente + 1;
   }
 }
 
@@ -465,7 +515,8 @@ bool enviarLecturaHttp(const Lectura& lec, String& motivo) {
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   http.setReuse(false);          // 🔒 Protección contra fugas de sockets a largo plazo
   String postData = "temp=" + String(lec.t, 1) + "&hum=" + String(lec.h, 1) + "&pres=" + String(lec.p, 1);
-  if (lec.ts > 0) postData += "&ts=" + String((unsigned long)lec.ts);
+  time_t ts = resolverMarca(lec.ts);
+  if (ts > 0) postData += "&ts=" + String((unsigned long)ts);
   int codigo = http.POST(postData);
   String destino = http.getLocation();
   http.end();
@@ -477,82 +528,101 @@ bool enviarLecturaHttp(const Lectura& lec, String& motivo) {
   return false;
 }
 
-// Reenvía un lote de lecturas pendientes de la cola offline (hasta maxLote por ciclo).
-// Reduce las reescrituras de LittleFS a una sola por lote y agiliza el vaciado.
-void drenarLotePendientes(int maxLote = 5) {
-  if (!fsListo || colaPendiente <= 0) return;
-  File f = LittleFS.open(COLA_ARCHIVO, "r");
-  if (!f) return;
-  size_t tam = f.size();
-  if (tam == 0) {
-    f.close();
-    colaPendiente = 0;
+// Quita de la cola las primeras 'lineas' lecturas, que ocupan 'bytes'. Relee
+// el archivo en vez de reescribir una copia antigua, para conservar lo que el
+// loop haya añadido durante el envío. El cambio por rename es atómico: un corte
+// de luz deja la cola anterior o la nueva, nunca una a medias.
+void recortarCola(size_t bytes, int lineas) {
+  Bloqueo b(mutexCola);
+  bool ok = false;
+  bool vacia = false;
+  File origen = LittleFS.open(COLA_ARCHIVO, "r");
+  if (!origen) return;
+  if (bytes >= origen.size()) {
+    vacia = true;
+    origen.close();
+    ok = LittleFS.remove(COLA_ARCHIVO);
+  } else {
+    File destino = LittleFS.open(COLA_TEMPORAL, "w");
+    if (destino) {
+      uint8_t buf[256];
+      size_t n;
+      ok = origen.seek(bytes);
+      while (ok && (n = origen.read(buf, sizeof(buf))) > 0) {
+        ok = destino.write(buf, n) == n;
+      }
+      destino.close();
+    }
+    origen.close();
+    if (ok) ok = LittleFS.rename(COLA_TEMPORAL, COLA_ARCHIVO);
+  }
+  if (!ok) {
+    registrarEvento("Cola: no se pudo actualizar el archivo");
     return;
   }
-  char* buf = (char*)malloc(tam + 1);
-  if (!buf) { f.close(); return; }
-  size_t leido = f.readBytes(buf, tam);
-  f.close();
-  buf[leido] = 0;
+  colaPendiente = vacia ? 0 : max(0, colaPendiente - lineas);
+  colaHeredada = max(0, colaHeredada - lineas);
+}
 
-  char* ptr = buf;
-  int enviadasOk = 0;
-  bool errorDetectado = false;
+// Reenvía un lote de lecturas pendientes de la cola offline. El archivo solo
+// se bloquea al leer el lote y al recortarlo, nunca durante la red.
+const int LOTE_MAX = 5;
 
-  while (ptr < (buf + leido) && enviadasOk < maxLote) {
-    char* nl = strchr(ptr, '\n');
-    size_t len = nl ? (size_t)(nl - ptr) : strlen(ptr);
-    if (len == 0 && !nl) break;
+void drenarLotePendientes() {
+  if (!fsListo || colaPendiente <= 0) return;
 
-    char linea[64];
-    if (len >= sizeof(linea)) len = sizeof(linea) - 1;
-    strncpy(linea, ptr, len);
-    linea[len] = 0;
+  Lectura lote[LOTE_MAX];
+  bool valida[LOTE_MAX];
+  size_t fin[LOTE_MAX];   // posición en el archivo tras cada línea
+  int leidas = 0;
+  {
+    Bloqueo b(mutexCola);
+    File f = LittleFS.open(COLA_ARCHIVO, "r");
+    if (!f) return;
+    while (leidas < LOTE_MAX && f.available()) {
+      String linea = f.readStringUntil('\n');
+      valida[leidas] = parsearLineaCola(linea.c_str(), lote[leidas]);
+      if (leidas < colaHeredada && lote[leidas].ts < EPOCA_MINIMA) lote[leidas].ts = 0;
+      fin[leidas] = f.position();
+      leidas++;
+    }
+    f.close();
+    if (leidas == 0) {
+      colaPendiente = 0;
+      return;
+    }
+  }
 
-    Lectura lec;
-    bool lineaOk = false;
-    if (parsearLineaCola(linea, lec)) {
+  int hechas = 0;    // enviadas o descartadas por ilegibles
+  int enviadas = 0;
+  bool fallo = false;
+  while (hechas < leidas) {
+    if (valida[hechas]) {
       estadoSheetsWeb = "Enviando...";
       ledSensor.encender();
       String motivo;
-      lineaOk = enviarLecturaHttp(lec, motivo);
+      bool ok = enviarLecturaHttp(lote[hechas], motivo);
       ledSensor.apagar();
-      if (!lineaOk) {
+      if (!ok) {
         estadoSheetsWeb = "Error envío";
         ledError.parpadear(200);
         registrarEvento("Cola: envio bloqueado (" + motivo + ")");
-        errorDetectado = true;
-        break; // Detener el lote; ptr se queda en esta lectura para reintentar luego
+        fallo = true;
+        break; // se reintenta desde esta lectura en el próximo ciclo
       }
-    } else {
-      lineaOk = true; // línea ilegible o corrupta: se descarta
+      enviadas++;
     }
-
-    if (lineaOk) {
-      enviadasOk++;
-      if (colaPendiente > 0) colaPendiente--;
-      ptr = nl ? (nl + 1) : (buf + leido);
-    }
+    hechas++;
   }
 
-  // Si se enviaron lecturas exitosamente (o se descartaron corruptas), reescribir una sola vez
-  if (enviadasOk > 0 || ptr > buf) {
-    const char* resto = ptr;
-    File fw = LittleFS.open(COLA_ARCHIVO, "w");
-    if (fw) {
-      if (*resto) {
-        fw.write((const uint8_t*)resto, strlen(resto));
-      }
-      fw.close();
-    }
-    if (!errorDetectado) {
-      estadoSheetsWeb = "OK";
-      ledError.apagar();
-    }
-    registrarEvento("Cola: reenviadas " + String(enviadasOk) + " (" + String(colaPendiente) + " pendientes)");
+  if (hechas > 0) {
+    recortarCola(fin[hechas - 1], hechas);
+    registrarEvento("Cola: reenviadas " + String(enviadas) + " (" + String(colaPendiente) + " pendientes)");
   }
-
-  free(buf);
+  if (!fallo) {
+    estadoSheetsWeb = "OK";
+    ledError.apagar();
+  }
 }
 
 // Tarea dedicada a los envíos: pila propia (12 KB) para el handshake TLS.
@@ -560,6 +630,7 @@ void tareaEnvio(void* param) {
   Lectura lec;
   unsigned long ultimoDrenaje = 0;
   bool envioFallando = false;
+  unsigned long conectadoDesde = 0;   // 0 = sin conexión
 
   for (;;) {
     if (!sendToSheetsEnabled) {
@@ -568,7 +639,15 @@ void tareaEnvio(void* param) {
       continue;
     }
     if (WiFi.status() != WL_CONNECTED) {
+      conectadoDesde = 0;
       vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    if (conectadoDesde == 0) conectadoDesde = max(1UL, millis());
+    // Dar hasta 60 s a NTP: con la hora válida, las lecturas tomadas sin ella
+    // se envían con su hora real. Si NTP no responde se envían sin fecha.
+    if (!tiempoSincronizado() && millis() - conectadoDesde < 60000) {
+      vTaskDelay(pdMS_TO_TICKS(500));
       continue;
     }
 
@@ -605,7 +684,7 @@ void tareaEnvio(void* param) {
     // 2) Sin lecturas nuevas: reenviar lote pendiente cada 15 s
     if (colaPendiente > 0 && millis() - ultimoDrenaje >= 15000) {
       ultimoDrenaje = millis();
-      drenarLotePendientes(5);
+      drenarLotePendientes();
     }
   }
 }
@@ -697,7 +776,7 @@ void leerSensor() {
       lastTemp = temperature;
       lastHum = humidity;
       lastPres = pressure;
-      lastTs = tiempoSincronizado() ? time(nullptr) : 0;
+      lastTs = marcaTiempo();
       lecturaValida = true;
 
       // La tarea de envío publica la lectura (el bucle no hace red)
@@ -751,6 +830,8 @@ void configurarOTA() {
 
 
 void setup() {
+  mutexDatos = xSemaphoreCreateMutex();   // antes de cualquier registrarEvento()
+  mutexCola = xSemaphoreCreateMutex();
   Serial.begin(115200);
   registrarEvento("Arranque - firmware " + String(firmwareVersion) + " (" + String(firmwareBuildDate) + ")");
   Wire.begin(21, 22); 
@@ -786,7 +867,15 @@ void setup() {
   WiFiManager wm;
   wm.setAPCallback(configModeCallback);
   wm.setConfigPortalTimeout(180);
-  if (!wm.autoConnect("Estacion-Clima-Config")) ESP.restart();
+  if (!wm.autoConnect("Estacion-Clima-Config")) {
+    // Sin red guardada no hay nada que hacer salvo reabrir el portal. Con red
+    // guardada (p. ej. el router tarda tras un apagón) se sigue sin conexión:
+    // se mide, se guarda en la cola y el loop reintenta el WiFi.
+    if (!wm.getWiFiIsSaved()) ESP.restart();
+    WiFi.mode(WIFI_STA);
+    WiFi.begin();
+    registrarEvento("WiFi: sin conexion al arrancar, se sigue midiendo");
+  }
   WiFi.setAutoReconnect(true);
 
   if (WiFi.status() == WL_CONNECTED) {
@@ -800,6 +889,8 @@ void setup() {
   configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);
 
   WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+    // Este evento se repite en cada reintento fallido: avisar solo la primera vez
+    if (strcmp(estadoWifiWeb, "Conectado") != 0) return;
     Serial.println("WiFi perdido. Intentando reconectar...");
     estadoWifiWeb = "Reconectando...";
     ledWifi.parpadear(100);
@@ -839,7 +930,7 @@ void loop() {
   static unsigned long tiempoSinWiFi = 0;
   if (WiFi.status() != WL_CONNECTED) {
     if (tiempoSinWiFi == 0) tiempoSinWiFi = millis();
-    else if (millis() - tiempoSinWiFi > 5000) {
+    else if (millis() - tiempoSinWiFi > 30000) { // margen para que un intento en curso termine
       Serial.println("Reintentando conexión WiFi forzada...");
       WiFi.reconnect();
       tiempoSinWiFi = millis();

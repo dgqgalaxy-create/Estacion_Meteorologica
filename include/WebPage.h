@@ -397,7 +397,7 @@ const char index_html[] PROGMEM = R"rawliteral(
                 <span class="status-dot dot-ok" id="dotAlerta"></span>
                 <span><strong id="alertaTexto">%ALERTA%</strong></span>
             </div>
-            <form action="/setalerts" method="GET" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;background:rgba(0,0,0,0.05);padding:8px 15px;border-radius:20px;">
+            <form action="/setalerts" method="POST" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;background:rgba(0,0,0,0.05);padding:8px 15px;border-radius:20px;">
                 <span style="font-size:0.85rem;font-weight:600;">Umbrales:</span>
                 <span style="font-size:0.8rem;">Temp &gt;</span>
                 <input type="number" step="0.1" name="tmax" value="%ALERTA_TMAX%" min="-20" max="60" style="width:60px;padding:4px;border-radius:6px;border:1px solid var(--card-border);background:transparent;color:var(--text-main);">
@@ -427,20 +427,20 @@ const char index_html[] PROGMEM = R"rawliteral(
             <h2 class="panel-title"><i class='bx bx-cog'></i> Configuracion y Sistema</h2>
             
             <div class="controls">
-                <a href="/toggle" class="btn %TOGGLE_CLASS%">%TOGGLE_TEXT%</a>
+                <form action="/toggle" method="POST" style="margin:0;"><button type="submit" class="btn %TOGGLE_CLASS%">%TOGGLE_TEXT%</button></form>
                 <button class="btn btn-primary" onclick="window.location.reload()"><i class='bx bx-refresh'></i> Refrescar UI</button>
-                <a href="/retry" class="btn" style="background: var(--warning);"><i class='bx bx-refresh'></i> Reintentar Envio</a>
-                <form action="/setinterval" method="GET" style="display: flex; align-items: center; gap: 10px; background: rgba(0,0,0,0.05); padding: 5px 15px; border-radius: 30px; margin:0;">
+                <form action="/retry" method="POST" style="margin:0;"><button type="submit" class="btn" style="background: var(--warning);"><i class='bx bx-refresh'></i> Reintentar Envio</button></form>
+                <form action="/setinterval" method="POST" style="display: flex; align-items: center; gap: 10px; background: rgba(0,0,0,0.05); padding: 5px 15px; border-radius: 30px; margin:0;">
                     <label style="font-size:0.9rem; font-weight:600;">Intervalo (s):</label>
                     <input type="number" name="segundos" value="%INTERVALO_SEC%" min="5" max="86400" step="1" title="Entre 5 y 86400 segundos (hasta 24 horas)" style="width: 80px; padding: 5px; border-radius: 5px; border:1px solid var(--card-border); background: transparent; color: var(--text-main);">
                     <button type="submit" class="btn btn-success" style="padding: 6px 12px; font-size: 0.8rem;"><i class='bx bx-save'></i></button>
                 </form>
-                <form action="/settimezone" method="GET" style="display: flex; align-items: center; gap: 10px; background: rgba(0,0,0,0.05); padding: 5px 15px; border-radius: 30px; margin:0;">
+                <form action="/settimezone" method="POST" style="display: flex; align-items: center; gap: 10px; background: rgba(0,0,0,0.05); padding: 5px 15px; border-radius: 30px; margin:0;">
                     <label style="font-size:0.9rem; font-weight:600;">Zona horaria (UTC):</label>
                     <input type="number" step="0.5" name="horas" value="%GMT_OFFSET%" min="-12" max="14" title="Diferencia con UTC en horas (ej: -6 para UTC-6)" style="width: 70px; padding: 5px; border-radius: 5px; border:1px solid var(--card-border); background: transparent; color: var(--text-main);">
                     <button type="submit" class="btn btn-success" style="padding: 6px 12px; font-size: 0.8rem;"><i class='bx bx-save'></i></button>
                 </form>
-                <form action="/seteco" method="GET" style="display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.05); padding: 5px 15px; border-radius: 30px; margin:0;">
+                <form action="/seteco" method="POST" style="display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.05); padding: 5px 15px; border-radius: 30px; margin:0;">
                     <label style="font-size:0.9rem; font-weight:600; display:flex; align-items:center; gap:4px;">
                         <i class='bx bx-leaf' style="color:var(--success);"></i> Modo Eco:
                     </label>
@@ -448,10 +448,10 @@ const char index_html[] PROGMEM = R"rawliteral(
                         <input type="checkbox" name="eco" value="1" %ECO_CHECK% onchange="this.form.submit()"> <span id="ecoEstadoTexto">%ECO_ESTADO%</span>
                     </label>
                 </form>
-                <a href="/resetwifi" class="btn btn-danger" onclick="return confirm('¿Borrar credenciales WiFi?')"><i class='bx bx-wifi-off'></i> Reset WiFi</a>
+                <form action="/resetwifi" method="POST" style="margin:0;" onsubmit="return confirm('¿Borrar credenciales WiFi?')"><button type="submit" class="btn btn-danger"><i class='bx bx-wifi-off'></i> Reset WiFi</button></form>
             </div>
 
-            <form action="/setsheetsurl" method="GET" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(0,0,0,0.05);padding:5px 15px;border-radius:30px;margin-top:12px;">
+            <form action="/setsheetsurl" method="POST" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(0,0,0,0.05);padding:5px 15px;border-radius:30px;margin-top:12px;">
                 <label style="font-size:0.85rem;font-weight:600;">URL Google Sheets:</label>
                 <input type="url" name="url" value="%SHEETS_URL%" size="45" style="flex:1;min-width:220px;padding:5px;border-radius:5px;border:1px solid var(--card-border);background:transparent;color:var(--text-main);font-size:0.75rem;">
                 <button type="submit" class="btn btn-success" style="padding:6px 12px;font-size:0.8rem;"><i class='bx bx-save'></i> Guardar</button>

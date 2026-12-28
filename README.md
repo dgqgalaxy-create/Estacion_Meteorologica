@@ -16,8 +16,7 @@ Apps Script.
 5. Conecta un celular o PC a la red WiFi `Estacion-Clima-Config` y completa el
    portal para guardar tu red WiFi.
 6. Abre `http://estacion-clima.local/` (o la IP que muestra el monitor serie).
-   Entra con el usuario y contrasena de `include/config.h`
-   (`admin` / `04330` por defecto).
+   Entra con el usuario y contrasena que pusiste en `include/config.h`.
 7. Desde el panel ajusta el intervalo de envio (en segundos) y la zona horaria.
 8. Futuras actualizaciones por WiFi: `pio run -t upload`.
 
@@ -119,10 +118,10 @@ de error parpadea. Al recuperar una lectura correcta, el LED de error se apaga.
    #define GOOGLE_SCRIPT_URL "https://script.google.com/macros/s/TU_ID/exec"
 
    // Credenciales del panel web y de la actualizacion OTA.
-   // WEB_PASSWORD debe coincidir con `upload_flags = --auth=...`
+   // Elige una contrasena propia: quien la conozca puede cambiar el firmware.
    // de platformio.ini.
    #define WEB_USERNAME "admin"
-   #define WEB_PASSWORD "04330"
+   #define WEB_PASSWORD "CAMBIA_ESTA_CLAVE"
 
    #endif
    ```
@@ -169,6 +168,11 @@ El portal permanece disponible durante 180 segundos. Las credenciales se
 guardan en el ESP32. Para borrarlas, usa el boton **Reset WiFi** del panel web
 o elimina las credenciales y reinicia el dispositivo.
 
+Si hay una red guardada pero no esta disponible al arrancar (por ejemplo, el
+router tarda tras un apagon), el portal se abre 180 segundos y despues el equipo
+sigue sin conexion: mide, guarda las lecturas en la cola offline y reintenta el
+WiFi. Para volver a abrir el portal, reinicia el equipo.
+
 Cuando la conexion es correcta, el dispositivo configura NTP usando
 `pool.ntp.org` y la zona horaria guardada (UTC-6 por defecto, ajustable desde
 el panel web).
@@ -186,7 +190,7 @@ El nombre mDNS puede no funcionar en algunas redes; en ese caso usa la IP
 local del ESP32.
 
 Al abrir el panel, el navegador pedira usuario y contrasena: son los definidos
-en `include/config.h` (`admin` / `04330` por defecto).
+en `include/config.h`.
 
 Desde el panel puedes:
 
@@ -204,20 +208,27 @@ Desde el panel puedes:
 
 ### Endpoints
 
+Las rutas que cambian algo solo admiten `POST` y rechazan peticiones originadas
+en otros sitios web. Ejemplo desde una terminal:
+
+```bash
+curl -u admin:TU_CLAVE -d segundos=30 http://estacion-clima.local/setinterval
+```
+
 | Ruta | Funcion |
 | --- | --- |
 | `/` | Panel web principal |
 | `/api/current` | Lectura actual, tendencia, alertas y estados en JSON |
 | `/api/diag` | Diagnostico (RAM, reset, WiFi, log de eventos) en JSON |
 | `/data.json` | Historial de temperatura y humedad |
-| `/toggle` | Activa o pausa el envio |
-| `/setinterval?segundos=30` | Guarda un nuevo intervalo |
-| `/settimezone?horas=-6` | Guarda la zona horaria (diferencia con UTC en horas) |
-| `/setsheetsurl?url=...` | Guarda la URL de Google Sheets en NVS |
-| `/setalerts?...` | Guarda umbrales de alerta (`on`, `tmax`, `tmin`, `hmax`, `hmin`) |
-| `/seteco?eco=1` | Activa o desactiva el Modo Eco (80 MHz frente a 160 MHz) |
-| `/retry` | Reintenta el ultimo envio |
-| `/resetwifi` | Borra la configuracion WiFi y reinicia |
+| `POST /toggle` | Activa o pausa el envio |
+| `POST /setinterval` (`segundos=30`) | Guarda un nuevo intervalo |
+| `POST /settimezone` (`horas=-6`) | Guarda la zona horaria (diferencia con UTC en horas) |
+| `POST /setsheetsurl` (`url=...`) | Guarda la URL de Google Sheets en NVS |
+| `POST /setalerts` (`...`) | Guarda umbrales de alerta (`on`, `tmax`, `tmin`, `hmax`, `hmin`) |
+| `POST /seteco` (`eco=1`) | Activa o desactiva el Modo Eco (80 MHz frente a 160 MHz) |
+| `POST /retry` | Reintenta el ultimo envio |
+| `POST /resetwifi` | Borra la configuracion WiFi y reinicia |
 
 ## Google Sheets
 
@@ -231,7 +242,8 @@ temp=25.4&hum=58.2&pres=1013.6&ts=1767000000
 
 `ts` es la hora de la medicion en segundos desde 1970 (UTC). Permite que las
 lecturas reenviadas desde la cola offline conserven su hora real. No se envia si
-la lectura se tomo antes de sincronizar la hora por NTP.
+no se conoce la hora de la lectura (NTP inaccesible, o lectura sin hora de un
+arranque anterior).
 
 Ejemplo de Apps Script (guarda fecha, temperatura, humedad y presion en la
 primera hoja):
@@ -282,13 +294,22 @@ pio run -t upload
 ```
 
 (PlatformIO usa el entorno `[env:esp32dev]` con `upload_protocol = espota`,
-`upload_port = estacion-clima.local` y la contrasena en
-`upload_flags = --auth=...`; todo ya configurado en `platformio.ini`). Si mDNS
-no resuelve, usa la IP local del ESP32:
+`upload_port = estacion-clima.local` y la contrasena `WEB_PASSWORD` de
+`include/config.h`, que toma `scripts/ota_auth.py`). Si mDNS no resuelve, usa la IP local del ESP32:
 
 ```bash
 pio run -t upload --upload-port 192.168.1.45
 ```
+
+Si cambias `WEB_PASSWORD`, el equipo conserva la contrasena anterior hasta que
+reciba el nuevo firmware. Para esa carga, indica la anterior (o usa el cable):
+
+```bash
+OTA_PASSWORD=clave_anterior pio run -t upload
+```
+
+En Windows (PowerShell), define antes la variable con
+`$env:OTA_PASSWORD="clave_anterior"` y borrala al terminar.
 
 Nota: el firmware anterior a esta version no conoce la contrasena OTA, asi que
 esa primera carga siempre debe hacerse por cable USB.
@@ -317,6 +338,8 @@ include/
 src/
   main.cpp          Sensores, WiFi, NTP, OTA y ciclo principal
   WebHandler.cpp    Rutas HTTP y respuestas JSON
+scripts/
+  ota_auth.py       Pasa a la carga OTA la contrasena de config.h
 platformio.ini      Placa, framework y dependencias
 ```
 
@@ -342,8 +365,9 @@ Google Sheets.
 - No publiques `include/config.h`; esta incluido en `.gitignore` y contiene la
   URL de Google Sheets y las credenciales de acceso.
 - El panel web y la actualizacion OTA piden usuario y contrasena
-  (`WEB_USERNAME` / `WEB_PASSWORD` en `include/config.h`). La contrasena de OTA
-  debe coincidir con `upload_flags = --auth=...` de `platformio.ini`.
+  (`WEB_USERNAME` / `WEB_PASSWORD` en `include/config.h`). Usa una
+  contrasena propia y no la publiques. Versiones anteriores de este repositorio
+  incluian una de ejemplo: si la conservas, cambiala.
 - La autenticacion web usa Basic Auth sobre HTTP; es adecuada para una red
   local de confianza. Evita exponer el puerto 80 directamente a Internet.
 - La interfaz carga Chart.js, Boxicons y la fuente Inter desde CDN; para ver
