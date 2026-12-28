@@ -545,6 +545,8 @@ bool parsearLineaCola(const char* linea, Lectura& lec) {
   return sscanf(linea, "%f,%f,%f", &lec.t, &lec.h, &lec.p) == 3;
 }
 
+void marcarSenalRed();   // vigilancia de la red, más abajo
+
 // Decide si la respuesta confirma que la lectura quedó registrada.
 // Apps Script contesta 302 hacia script.googleusercontent.com cuando doPost
 // terminó y devolvió una respuesta. Un 302 a otro sitio es la pantalla de
